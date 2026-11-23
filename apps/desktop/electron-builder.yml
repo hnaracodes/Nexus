@@ -141,7 +141,13 @@ linux:
 # attached exactly once, by a single serialized job, using `gh release`
 # directly. This block stays only as the declared publish target/eventual
 # auto-update feed shape; nothing in this build invocation uploads through it.
+#
+# Phase 22: this block IS now the update feed (src/updater.ts, on only for
+# signed builds). It must name the repo releases are actually attached to —
+# release.yml uses `github.repository`, which is hnaracodes/Nexus (the repo
+# kept its old name through the rename). It said SynCode until phase 22, which
+# would have pointed every updater at a repo that does not exist.
 publish:
   provider: github
   owner: hnaracodes
-  repo: SynCode
+  repo: Nexus

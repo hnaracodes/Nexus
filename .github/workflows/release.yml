@@ -192,24 +192,97 @@ jobs:
       - name: Package (no publish)
         shell: bash
         working-directory: apps/desktop
+        # Phase 22: signing, notarization and the update feed are wired here and
+        # switch on by themselves once these repository secrets exist. Unset
+        # secrets expand to empty strings, so each is exported only when it has
+        # a value (an empty CSC_LINK must not reach electron-builder or
+        # build/adhoc-sign.cjs). Secrets go through env, never the command line.
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK_SECRET: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD_SECRET: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_PUBLISHER_NAME: ${{ secrets.WIN_PUBLISHER_NAME }}
         run: |
+          # Signed => the app's updater may turn on (apps/desktop/src/updater.ts
+          # also requires it at runtime, and on Windows a publisher name too).
+          signed_args=()
+          if [ "${{ runner.os }}" = "macOS" ] && [ -n "$MAC_CSC_LINK" ] && [ -n "$SECRET_APPLE_TEAM_ID" ]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            export APPLE_ID="$SECRET_APPLE_ID" APPLE_APP_SPECIFIC_PASSWORD="$SECRET_APPLE_APP_SPECIFIC_PASSWORD" APPLE_TEAM_ID="$SECRET_APPLE_TEAM_ID"
+            signed_args=(-c.mac.hardenedRuntime=true -c.mac.notarize=true
+              -c.mac.entitlements=build/entitlements.mac.plist -c.mac.entitlementsInherit=build/entitlements.mac.plist
+              -c.extraMetadata.syncodeUpdates=signed)
+            echo "macOS: signing with a Developer ID and notarizing; updates on."
+            touch "$RUNNER_TEMP/syncode-signed"
+          elif [ "${{ runner.os }}" = "Windows" ] && [ -n "$WIN_CSC_LINK_SECRET" ] && [ -n "$WIN_PUBLISHER_NAME" ]; then
+            export WIN_CSC_LINK="$WIN_CSC_LINK_SECRET" WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD_SECRET"
+            signed_args=("-c.win.signtoolOptions.publisherName=$WIN_PUBLISHER_NAME"
+              -c.extraMetadata.syncodeUpdates=signed "-c.extraMetadata.syncodeUpdatePublisher=$WIN_PUBLISHER_NAME")
+            echo "Windows: signing; updates on (verified against the publisher name)."
+            touch "$RUNNER_TEMP/syncode-signed"
+          else
+            echo "${{ runner.os }}: no signing secrets — unsigned build, updates off."
+          fi
+
           if [ "${{ runner.os }}" != "macOS" ]; then
-            npx electron-builder ${{ matrix.flag }} --publish never
+            npx electron-builder ${{ matrix.flag }} --publish never "${signed_args[@]}"
             exit 0
           fi
+          # The macOS updater (Squirrel.Mac) installs from a .zip, not the dmg.
+          mac_targets=(dmg)
+          if [ ${#signed_args[@]} -gt 0 ]; then mac_targets=(dmg zip); fi
           # macOS builds two archs on one (arm64) runner, but Claude Code is a
           # native binary per arch and npm installs only the runner's. So each
           # arch is packaged on its own, with exactly its own binary present:
           # sharing node_modules would ship the arm64 binary in the x64 app.
           sdk="$(node -p "require('@anthropic-ai/claude-agent-sdk/package.json').version")"
-          npx electron-builder --mac --arm64 --publish never
+          npx electron-builder --mac "${mac_targets[@]}" --arm64 --publish never "${signed_args[@]}"
+          # Each run writes latest-mac.yml for its own arch only; keep arm64's
+          # and merge after the x64 run (scripts/merge-mac-update-feed.mjs).
+          if [ -f release/latest-mac.yml ]; then mv release/latest-mac.yml "$RUNNER_TEMP/latest-mac-arm64.yml"; fi
           rm -rf ../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
           # npm pack + extract rather than `npm install`: it fetches exactly this
           # one package (ignoring its os/cpu guard) without re-resolving the tree.
           dest=../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64
           tarball="$(npm pack "@anthropic-ai/claude-agent-sdk-darwin-x64@$sdk" --silent --pack-destination "$RUNNER_TEMP")"
           mkdir -p "$dest" && tar -xzf "$RUNNER_TEMP/$tarball" -C "$dest" --strip-components=1
-          npx electron-builder --mac --x64 --publish never
+          npx electron-builder --mac "${mac_targets[@]}" --x64 --publish never "${signed_args[@]}"
+          if [ ${#signed_args[@]} -gt 0 ]; then
+            node ../../scripts/merge-mac-update-feed.mjs "$RUNNER_TEMP/latest-mac-arm64.yml" release/latest-mac.yml > "$RUNNER_TEMP/latest-mac.yml"
+            mv "$RUNNER_TEMP/latest-mac.yml" release/latest-mac.yml
+          else
+            # Unsigned: no feed at all, so no build of this release can be
+            # offered as an update to anything.
+            rm -f release/latest-mac.yml
+          fi
+
+      # A signed build must carry the update config its updater reads and a
+      # complete feed; an unsigned build (and Linux, always) must publish no
+      # feed at all. Fails the release on a mismatch rather than shipping one.
+      - name: Check the update feed matches the signing state
+        shell: bash
+        working-directory: apps/desktop/release
+        run: |
+          shopt -s nullglob
+          if [ ! -f "$RUNNER_TEMP/syncode-signed" ] || [ "${{ runner.os }}" = "Linux" ]; then
+            rm -f ./latest*.yml ./*.blockmap
+            echo "No update feed (unsigned or Linux)."
+            exit 0
+          fi
+          configs=$(find . -name app-update.yml | wc -l | tr -d ' ')
+          [ "$configs" -gt 0 ] || { echo "signed build without app-update.yml"; exit 1; }
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            if ! grep -q 'mac-arm64.zip' latest-mac.yml || ! grep -q 'mac-x64.zip' latest-mac.yml; then
+              echo "latest-mac.yml lacks an arch"; exit 1
+            fi
+          else
+            [ -f latest.yml ] || { echo "signed Windows build without latest.yml"; exit 1; }
+          fi
+          echo "Update feed OK."
 
       # Phase 22: the app's agent IS this binary. Proves it is unpacked, the
       # right format and CPU for each app, alone, and (where the runner can)
@@ -237,7 +310,7 @@ jobs:
         working-directory: apps/desktop/release
         run: |
           shopt -s nullglob
-          for f in *.dmg *.exe *.AppImage; do
+          for f in *.dmg *.exe *.AppImage *.zip; do
             if command -v sha256sum >/dev/null 2>&1; then
               sha256sum "$f" > "$f.sha256"
             else
@@ -259,6 +332,10 @@ jobs:
             apps/desktop/release/*.exe.sha256
             apps/desktop/release/*.AppImage
             apps/desktop/release/*.AppImage.sha256
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.zip.sha256
+            apps/desktop/release/latest*.yml
+            apps/desktop/release/*.blockmap
           if-no-files-found: error
 
   # Runs once, after every matrix leg has uploaded its build (`needs: build`
@@ -281,11 +358,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          HAS_MAC_SIGNING: ${{ secrets.MAC_CSC_LINK != '' }}
         run: |
+          if [ "$HAS_MAC_SIGNING" = "true" ]; then
+            NOTES="Signed builds. The desktop app offers updates from here (it asks first)."
+          else
+            NOTES="Unsigned, un-notarized build (CLAUDE.md §11 — signing is deferred, not skipped). See USING.md for the Gatekeeper/SmartScreen steps to run it."
+          fi
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" \
               --title "$GITHUB_REF_NAME" \
-              --notes "Unsigned, un-notarized build (CLAUDE.md §11 — signing is deferred, not skipped). See USING.md for the Gatekeeper/SmartScreen steps to run it."
+              --notes "$NOTES"
           fi
           # --clobber makes this idempotent: re-running the workflow for a
           # tag whose release already exists (e.g. retrying after a partial

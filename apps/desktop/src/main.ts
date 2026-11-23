@@ -21,6 +21,9 @@ import {
 import type { RelayListener, RelayShare, ShareLinks } from '@syncode/server';
 import { describeHostConflict } from './hostGuard.js';
 import { loadPtyFactory } from './pty.js';
+import { runUpdater, updatePolicy } from './updater.js';
+import type { Updater } from './updater.js';
+import { readFileSync } from 'node:fs';
 
 // One process, one server, one room — this file never calls createServer()
 // more than once. Invariant I1 is about a room owning exactly one live
@@ -742,8 +745,41 @@ function buildMenu(): void {
   stopWebMenuItem = menu.getMenuItemById('stop-web') ?? undefined;
 }
 
+/**
+ * Phase 22: the auto-updater, OFF unless this build was signed (updater.ts has
+ * the reasoning). electron-updater is imported only when it is on, so an
+ * unsigned build never loads it.
+ */
+async function startUpdates(): Promise<void> {
+  let meta: unknown = null;
+  try {
+    meta = JSON.parse(readFileSync(joinPath(app.getAppPath(), 'package.json'), 'utf8'));
+  } catch {
+    // No package.json to read: treated as unsigned below.
+  }
+  const policy = updatePolicy({ isPackaged: app.isPackaged, platform: process.platform, meta });
+  if (!policy.enabled) {
+    console.log(`auto-update off: ${policy.reason}`);
+    return;
+  }
+  const mod = (await import('electron-updater')) as unknown as { autoUpdater?: Updater; default?: { autoUpdater: Updater } };
+  const updater = mod.autoUpdater ?? mod.default?.autoUpdater;
+  if (updater === undefined) return;
+  const ask = async (message: string, detail: string, yes: string): Promise<boolean> => {
+    const { response } = await dialog.showMessageBox({ type: 'info', message, detail, buttons: [yes, 'Not now'], defaultId: 0, cancelId: 1 });
+    return response === 0;
+  };
+  runUpdater(updater, {
+    offerDownload: (version) =>
+      ask(`SynCode ${version} is available.`, 'It is checked against this app\'s signature before it installs.', 'Download'),
+    offerRestart: (version) =>
+      ask(`SynCode ${version} is ready.`, 'Restarting closes any room this app is hosting; people in it will be disconnected.', 'Restart now'),
+  });
+}
+
 async function main(): Promise<void> {
   await app.whenReady();
+  void startUpdates().catch((error: unknown) => console.warn('auto-update failed to start:', error));
 
   // Before any window, any server and any branch — see migrateLegacyUserData.
   migrateLegacyUserData();

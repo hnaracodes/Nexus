@@ -24,7 +24,8 @@
   },
   "dependencies": {
     "@syncode/server": "*",
-    "@syncode/web": "*"
+    "@syncode/web": "*",
+    "electron-updater": "6.8.11"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",

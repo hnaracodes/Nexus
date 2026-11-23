@@ -47,3 +47,15 @@ describe('macOS packaging', () => {
     expect(config).toMatch(/^appId:\s*dev\.syncode\.desktop\s*$/m);
   });
 });
+
+describe('auto-update feed (phase 22)', () => {
+  it('points at the repo releases are attached to (release.yml uses github.repository)', () => {
+    expect(config).toMatch(/publish:\n {2}provider: github\n {2}owner: hnaracodes\n {2}repo: Nexus\b/);
+  });
+
+  it('ships hardened-runtime entitlements for the signed build to use', () => {
+    const plist = readFileSync(join(__dirname, '..', 'build', 'entitlements.mac.plist'), 'utf8');
+    expect(plist).toContain('com.apple.security.cs.allow-jit');
+    expect(plist).not.toContain('com.apple.security.app-sandbox');
+  });
+});
