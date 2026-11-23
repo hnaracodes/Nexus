@@ -44,6 +44,11 @@
  */
 import type { AgentId, AgentProvider, SynCodeEvent, UnsequencedEvent } from '@syncode/protocol/events';
 import { agentIdOf } from '@syncode/protocol/events';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { delegationProblems, edgeKind, helpersByLead } from './workflowGraph.js';
+import type { EdgeKind } from './workflowGraph.js';
+import { withSubagents } from './workflowAgents.js';
+import type { SubagentBuild } from './workflowAgents.js';
 import type { Interrupter } from './agent.js';
 import type { FleetRuntime } from './fleet.js';
 import { spawnAgent } from './fleet.js';
@@ -63,10 +68,13 @@ export interface WorkflowNode {
   model: string | null;
 }
 
-/** `from` must go idle before `to` may spawn. */
+/** A `pipeline` edge (the default): `from` must go idle before `to` may spawn.
+ *  A `delegates` edge: `from` is a lead that runs as ONE agent with `to` as an
+ *  SDK subagent; `to` is never spawned on its own. */
 export interface WorkflowEdge {
   from: string;
   to: string;
+  kind?: EdgeKind;
 }
 
 export interface WorkflowGraph {
@@ -128,6 +136,16 @@ export interface StartWorkflowRunArgs {
    * read so this module stays free of fs and the caller owns config scoping.
    */
   rolePrompt?: (node: WorkflowNode) => string | undefined;
+  /**
+   * Builds the SDK `agents` option for a lead from its helpers (through
+   * `workflowAgents.buildSubagents`, i.e. `parseAgentConfig`). Required when
+   * the graph has any `delegates` edge; a refusal refuses the whole run before
+   * anything spawns.
+   */
+  subagentsFor?: (lead: WorkflowNode, helpers: WorkflowNode[]) => SubagentBuild;
+  /** The `query` a lead is wrapped around when its node has no per-node one.
+   *  Defaults to the SDK's. Lets a room-level test double keep working. */
+  runQuery?: Parameters<typeof withSubagents>[0];
 }
 
 export type StartWorkflowRunResult = { ok: true; run: WorkflowRun } | { ok: false; reason: string };
@@ -167,6 +185,7 @@ export function hasCycle(graph: WorkflowGraph): boolean {
     downstream.set(node.id, []);
   }
   for (const edge of graph.edges) {
+    if (edgeKind(edge) !== 'pipeline') continue; // delegation is not ordering
     // Dangling edges (naming a node not in `graph.nodes`) are rejected by
     // `startWorkflowRun` before this ever runs; skip rather than throw here
     // so this stays a pure predicate over its own input alone.
@@ -211,6 +230,8 @@ function nodeOutcome(events: SynCodeEvent[], agentId: AgentId): AgentOutcome {
   let lastText = '';
   for (const event of events) {
     if (agentIdOf(event as { agentId?: AgentId }) !== agentId) continue;
+    // A helper's own words are not the lead's final message.
+    if ('parentToolUseId' in event && event.parentToolUseId !== undefined) continue;
     if (event.type === 'assistant_message') {
       lastText = event.text;
       continue;
@@ -257,6 +278,29 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
       reason: 'This workflow has a cycle, so it could never finish running. Remove the loop and try again.',
     };
   }
+  const shape = delegationProblems(graph.nodes, graph.edges);
+  if (shape.length > 0) return { ok: false, reason: shape.join(' ') };
+
+  const helperIdsOf = helpersByLead(graph.edges);
+  const helperIds = new Set([...helperIdsOf.values()].flat());
+  const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+  // Resolved BEFORE anything spawns, like the cycle check: a lead whose
+  // helpers cannot be turned into a valid config refuses the whole run.
+  const leadAgents = new Map<string, Parameters<typeof withSubagents>[1]>();
+  for (const [leadId, ids] of helperIdsOf) {
+    const lead = nodesById.get(leadId) as WorkflowNode;
+    if (args.subagentsFor === undefined) {
+      return { ok: false, reason: 'This workflow delegates to helpers, but this server cannot build subagents.' };
+    }
+    const built = args.subagentsFor(
+      lead,
+      ids.map((id) => nodesById.get(id) as WorkflowNode),
+    );
+    if (!built.ok) {
+      return { ok: false, reason: `"${lead.displayName}" cannot delegate: ${built.problems.join(' ')}` };
+    }
+    leadAgents.set(leadId, built.agents);
+  }
 
   const downstream = new Map<string, string[]>();
   const upstream = new Map<string, string[]>();
@@ -265,11 +309,11 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
     upstream.set(node.id, []);
   }
   for (const edge of graph.edges) {
+    if (edgeKind(edge) !== 'pipeline') continue;
     downstream.get(edge.from)?.push(edge.to);
     upstream.get(edge.to)?.push(edge.from);
   }
 
-  const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const statuses = new Map<string, NodeStatus>(graph.nodes.map((node) => [node.id, 'pending' as const]));
   const nodeAgentIds = new Map<string, AgentId>();
   const finalText = new Map<string, string>();
@@ -306,7 +350,13 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
   function promptFor(node: WorkflowNode): string {
     const role = args.rolePrompt?.(node);
     const body = inputFor(node);
-    return role !== undefined && role.trim() !== '' ? `${role}\n\n${body}` : body;
+    const helpers = (helperIdsOf.get(node.id) ?? []).map((id) => nodesById.get(id)?.displayName ?? id);
+    const delegateNote =
+      helpers.length === 0
+        ? ''
+        : `\n\nYou can delegate parts of this task to your helper subagents (${helpers.join(', ')}) with the Task tool.`;
+    const text = `${body}${delegateNote}`;
+    return role !== undefined && role.trim() !== '' ? `${role}\n\n${text}` : text;
   }
 
   function inputFor(node: WorkflowNode): string {
@@ -325,7 +375,28 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
       .join('\n\n');
   }
 
+  function depsFor(node: WorkflowNode): RuntimeDeps | undefined {
+    const base = args.deps?.(node);
+    const agents = leadAgents.get(node.id);
+    if (agents === undefined) return base;
+    const inner = (base?.runQuery ?? args.runQuery ?? query) as Parameters<typeof withSubagents>[0];
+    return { ...(base ?? {}), runQuery: withSubagents(inner, agents) as never };
+  }
+
+  /** A helper has no agent of its own: it is as far along as its lead. */
+  function syncHelpers(): void {
+    for (const [leadId, ids] of helperIdsOf) {
+      const lead = statuses.get(leadId);
+      for (const id of ids) {
+        if (lead === 'running' || lead === 'done' || lead === 'errored' || lead === 'skipped') {
+          statuses.set(id, lead);
+        }
+      }
+    }
+  }
+
   function trySpawn(node: WorkflowNode): void {
+    const deps = depsFor(node);
     const spawned = spawnAgent({
       runtime,
       displayName: node.displayName,
@@ -333,7 +404,7 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
       model: node.model,
       by,
       configName: node.configName,
-      ...(args.deps === undefined ? {} : { deps: args.deps(node) }),
+      ...(deps === undefined ? {} : { deps }),
       ...(args.totalMemBytes === undefined ? {} : { totalMemBytes: args.totalMemBytes }),
       ...(args.nextAgentId === undefined ? {} : { nextId: args.nextAgentId }),
     });
@@ -386,6 +457,7 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
 
   function spawnReady(): void {
     for (const node of graph.nodes) {
+      if (helperIds.has(node.id)) continue; // never its own agent
       if (statuses.get(node.id) !== 'pending') continue;
       const ups = upstream.get(node.id) ?? [];
       if (ups.every((id) => statuses.get(id) === 'done')) trySpawn(node);
@@ -395,6 +467,7 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
   function checkRunning(): void {
     const events = runtime.sink.read();
     for (const node of graph.nodes) {
+      if (helperIds.has(node.id)) continue;
       if (statuses.get(node.id) !== 'running') continue;
       const agentId = nodeAgentIds.get(node.id);
       if (agentId === undefined) continue; // unreachable: 'running' implies an id was recorded
@@ -411,6 +484,7 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
   }
 
   spawnReady(); // the root set — ready with no event needed at all
+  syncHelpers();
 
   return {
     ok: true,
@@ -423,6 +497,7 @@ export function startWorkflowRun(args: StartWorkflowRunArgs): StartWorkflowRunRe
       poll(): void {
         checkRunning();
         spawnReady();
+        syncHelpers();
       },
     },
   };

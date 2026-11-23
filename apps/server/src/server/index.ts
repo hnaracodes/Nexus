@@ -80,6 +80,7 @@ import { spawnAgent, stopAgent, fleetSnapshot } from './fleet.js';
 import { securityHeaders } from './hardening.js';
 import { launchCrew } from './crews.js';
 import { hasCycle, startWorkflowRun } from './workflowRunner.js';
+import { buildSubagents } from './workflowAgents.js';
 import { createRunRegistry, runKey } from './workflowRuns.js';
 import { deleteConfig, deleteCrew, readConfig, readConfigs, readCrew, readCrews, saveConfig, saveCrew } from './configStore.js';
 import {
@@ -827,6 +828,20 @@ export function createServer(
       prompt,
       by,
       rolePrompt: (n) => readConfig(n.configName, scope)?.prompt,
+      // A lead + its helpers become ONE agent's SDK `agents` option, built
+      // through parseAgentConfig (workflowAgents.ts), never assembled here.
+      subagentsFor: (lead, helpers) => {
+        const leadConfig = readConfig(lead.configName, scope);
+        if (leadConfig === null) return { ok: false, problems: [`Config "${lead.configName}" is not saved.`] };
+        const resolved: Array<{ displayName: string; config: NonNullable<typeof leadConfig> }> = [];
+        for (const h of helpers) {
+          const config = readConfig(h.configName, scope);
+          if (config === null) return { ok: false, problems: [`Config "${h.configName}" is not saved.`] };
+          resolved.push({ displayName: h.displayName, config });
+        }
+        return buildSubagents(leadConfig, resolved);
+      },
+      ...(opts.agentDeps?.runQuery === undefined ? {} : { runQuery: opts.agentDeps.runQuery as never }),
     });
     if (!result.ok) return c.json({ error: result.reason }, 400);
     runRegistry.start({

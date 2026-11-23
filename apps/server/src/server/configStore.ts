@@ -5,6 +5,8 @@ import { isAgentProvider } from '@syncode/protocol/events';
 import type { AgentConfig, AgentConfigResult } from './agentConfig.js';
 import { parseAgentConfig } from './agentConfig.js';
 import { readEnv } from './env.js';
+import { delegationProblems } from './workflowGraph.js';
+import type { EdgeKind } from './workflowGraph.js';
 
 /**
  * Persistence for saved agent configs and crew templates (phase 13, D3).
@@ -192,7 +194,8 @@ export interface CrewGraph {
     x: number;
     y: number;
   }>;
-  edges: Array<{ from: string; to: string }>;
+  /** `kind` is absent on a pipeline edge (every edge saved before delegation existed). */
+  edges: Array<{ from: string; to: string; kind?: EdgeKind }>;
 }
 
 function parseGraph(value: unknown): { problems: string[]; graph?: CrewGraph } {
@@ -241,9 +244,16 @@ function parseGraph(value: unknown): { problems: string[]; graph?: CrewGraph } {
       problems.push(`\`graph.edges[${index}]\` needs a string \`from\` and \`to\`.`);
       return;
     }
-    edges.push({ from: raw['from'], to: raw['to'] });
+    const kind = raw['kind'];
+    if (kind !== undefined && kind !== 'pipeline' && kind !== 'delegates') {
+      problems.push(`\`graph.edges[${index}].kind\` must be "pipeline" or "delegates".`);
+      return;
+    }
+    // Rebuilt: a pipeline edge is stored exactly as it always was, no `kind`.
+    edges.push({ from: raw['from'], to: raw['to'], ...(kind === 'delegates' ? { kind } : {}) });
   });
 
+  if (problems.length === 0) problems.push(...delegationProblems(nodes, edges));
   if (problems.length > 0) return { problems };
   return { problems: [], graph: { nodes, edges } };
 }

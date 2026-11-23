@@ -1,4 +1,5 @@
-import type { Edge, Node } from './graph.js';
+import { edgeKind } from './graph.js';
+import type { Edge, EdgeKind, Node } from './graph.js';
 import { portCenter } from './graphOps.js';
 
 export interface EdgesProps {
@@ -10,7 +11,7 @@ export interface EdgesProps {
   /** Click on a connection's (wide, transparent) hit area. Omitted = read-only. */
   onSelectEdge?: (from: string, to: string) => void;
   /** A connection being dragged out of `from`'s output port, in WORLD coordinates. */
-  ghost?: { from: string; to: { x: number; y: number }; refused: boolean } | null;
+  ghost?: { from: string; to: { x: number; y: number }; refused: boolean; kind?: EdgeKind } | null;
 }
 
 /**
@@ -59,6 +60,7 @@ export function Edges({ nodes, edges, selectedNodeId, selectedEdge, onSelectEdge
         const from = byId.get(edge.from);
         const to = byId.get(edge.to);
         if (!from || !to) return null;
+        const delegates = edgeKind(edge) === 'delegates';
         const isSelected = selectedEdge?.from === edge.from && selectedEdge?.to === edge.to;
         const highlighted = isSelected || edge.from === selectedNodeId || edge.to === selectedNodeId;
         // Bottom-centre of "from" to top-centre of "to": the nodes read as a
@@ -78,8 +80,26 @@ export function Edges({ nodes, edges, selectedNodeId, selectedEdge, onSelectEdge
               y2={b.y}
               stroke={highlighted ? 'rgb(var(--accent))' : 'rgb(var(--border-strong))'}
               strokeWidth={isSelected ? 3 : highlighted ? 2 : 1.5}
+              {...(delegates ? { strokeDasharray: '7 5' } : {})}
+              data-edge-kind={delegates ? 'delegates' : 'pipeline'}
               markerEnd={highlighted ? 'url(#canvas-edge-arrow-selected)' : 'url(#canvas-edge-arrow)'}
             />
+            {delegates && (
+              <g data-edge-label={`${edge.from}->${edge.to}`}>
+                <rect
+                  x={(a.x + b.x) / 2 - 40}
+                  y={(a.y + b.y) / 2 - 9}
+                  width={80}
+                  height={18}
+                  rx={9}
+                  fill="rgb(var(--surface))"
+                  stroke={highlighted ? 'rgb(var(--accent))' : 'rgb(var(--border-strong))'}
+                />
+                <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 + 4} textAnchor="middle" fontSize={11} fill="rgb(var(--fg))">
+                  delegates to
+                </text>
+              </g>
+            )}
             {onSelectEdge !== undefined && (
               <path
                 data-edge-hit={`${edge.from}->${edge.to}`}
@@ -104,7 +124,7 @@ export function Edges({ nodes, edges, selectedNodeId, selectedEdge, onSelectEdge
           fill="none"
           stroke={ghost.refused ? 'rgb(var(--danger))' : 'rgb(var(--accent))'}
           strokeWidth={2}
-          strokeDasharray="5 4"
+          strokeDasharray={ghost.kind === 'delegates' ? '8 4' : '2 3'}
         />
       )}
     </svg>

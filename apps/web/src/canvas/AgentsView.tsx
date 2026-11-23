@@ -12,9 +12,13 @@ import { createRoomApi } from './api.js';
 import type { Library, SavedConfig } from './api.js';
 import { ensurePresetConfig } from './ensurePreset.js';
 import { validate } from './graph.js';
-import type { Graph } from './graph.js';
+import { edgeKind } from './graph.js';
+import type { EdgeKind, Graph } from './graph.js';
 import {
   addEdge,
+  helpersOf,
+  leadsOf,
+  setEdgeKind,
   addNode,
   autoArrange,
   fromCrew,
@@ -100,6 +104,7 @@ export function AgentsView({
   const [task, setTask] = useState('');
   const [banner, setBanner] = useState<Banner | null>(null);
   const [busy, setBusy] = useState(false);
+  const [connectKind, setConnectKind] = useState<EdgeKind>('pipeline');
   const [mode, setMode] = useState<LayoutMode>('wide');
   const rootRef = useRef<HTMLDivElement | null>(null);
   const { run, track } = useRun(api);
@@ -188,15 +193,21 @@ export function AgentsView({
     setSelection({ kind: 'node', id: added.node.id });
   }
 
-  const connect = (from: string, to: string): string | null => {
-    const result = addEdge(graph, from, to);
+  const connect = (from: string, to: string, kind: EdgeKind = connectKind): string | null => {
+    const result = addEdge(graph, from, to, kind);
     if (!result.ok) return result.reason;
     setGraph(result.graph);
     return null;
   };
   const checkConnect = (from: string, to: string): string | null => {
-    const result = addEdge(graph, from, to);
+    const result = addEdge(graph, from, to, connectKind);
     return result.ok ? null : result.reason;
+  };
+  const changeEdgeKind = (from: string, to: string, kind: EdgeKind): string | null => {
+    const result = setEdgeKind(graph, from, to, kind);
+    if (!result.ok) return result.reason;
+    setGraph(result.graph);
+    return null;
   };
 
   function deleteSelection(): void {
@@ -295,7 +306,18 @@ export function AgentsView({
             setGraph((g) => removeEdge(g, otherId, selectedNode.id));
             return null;
           }
-          return connect(otherId, selectedNode.id);
+          return connect(otherId, selectedNode.id, 'pipeline');
+        }}
+        helpers={helpersOf(graph, selectedNode.id)}
+        leadNames={leadsOf(graph, selectedNode.id).map(
+          (id) => graph.nodes.find((n) => n.id === id)?.displayName ?? id,
+        )}
+        onToggleHelper={(otherId, checked) => {
+          if (!checked) {
+            setGraph((g) => removeEdge(g, selectedNode.id, otherId));
+            return null;
+          }
+          return connect(selectedNode.id, otherId, 'delegates');
         }}
         onDeleteNode={deleteSelection}
         onApply={async (body: ConfigBody) => {
@@ -317,6 +339,8 @@ export function AgentsView({
         fromName={graph.nodes.find((n) => n.id === selectedEdge.from)?.displayName ?? selectedEdge.from}
         toName={graph.nodes.find((n) => n.id === selectedEdge.to)?.displayName ?? selectedEdge.to}
         onDelete={deleteSelection}
+        kind={edgeKind(graph.edges.find((e) => e.from === selectedEdge.from && e.to === selectedEdge.to) ?? {})}
+        onChangeKind={(kind) => changeEdgeKind(selectedEdge.from, selectedEdge.to, kind)}
       />
     ) : (
       <p className="text-xs text-fg-muted">Select an agent or a connection to edit it.</p>
@@ -390,6 +414,8 @@ export function AgentsView({
             onDeleteSelection={deleteSelection}
             onDropAgent={(payload, world) => void addAgent(payload, world)}
             onAutoArrange={() => setGraph((g) => autoArrange(g))}
+            connectKind={connectKind}
+            onConnectKindChange={setConnectKind}
             emptyState={<EmptyState onAdd={(p) => void addAgent(p)} />}
           >
             {run.started && <RunOverlay graph={graph} fleet={fleet} nodeAgentIds={run.nodeAgentIds} />}

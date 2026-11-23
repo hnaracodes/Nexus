@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, Maximize2, Network, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
-import type { Graph } from './graph.js';
+import type { EdgeKind, Graph } from './graph.js';
 import { validate } from './graph.js';
 import { Edges } from './Edges.js';
 import { NodeCard } from './NodeCard.js';
 import type { NodePorts } from './NodeCard.js';
-import { clampZoom, fitView, hitInputPort, portCenter, screenToWorld, zoomAround } from './graphOps.js';
+import { clampZoom, fitView, helpersOf, hitInputPort, leadsOf, portCenter, screenToWorld, zoomAround } from './graphOps.js';
 import type { Point, View } from './graphOps.js';
 
 /** The MIME type a palette entry sets on a drag, and the canvas accepts. */
@@ -34,10 +34,25 @@ export interface CanvasProps {
   /** A palette entry dropped on the canvas, at a WORLD point. */
   onDropAgent?: (payload: string, world: Point) => void;
   onAutoArrange?: () => void;
+  /** What a new connection means: pipeline (runs after) or delegates (lead -> helper).
+   *  Chosen with the segmented control on the canvas; omitted = pipeline, no control. */
+  connectKind?: EdgeKind;
+  onConnectKindChange?: (kind: EdgeKind) => void;
   /** Shown centred while the graph has no nodes. */
   emptyState?: ReactNode;
   /** Rendered INSIDE the pan/zoom layer, so it tracks the nodes. */
   children?: ReactNode;
+}
+
+function roleTagFor(graph: Graph, id: string): string | undefined {
+  const helpers = helpersOf(graph, id).length;
+  if (helpers > 0) return `Lead · ${helpers} helper${helpers === 1 ? '' : 's'}`;
+  const leads = leadsOf(graph, id);
+  if (leads.length > 0) {
+    const name = graph.nodes.find((n) => n.id === leads[0])?.displayName ?? leads[0];
+    return `Helper of ${name}`;
+  }
+  return undefined;
 }
 
 const DRAG_THRESHOLD = 3;
@@ -117,6 +132,8 @@ export function Canvas({
   onDeleteSelection,
   onDropAgent,
   onAutoArrange,
+  connectKind = 'pipeline',
+  onConnectKindChange,
   emptyState,
   children,
 }: CanvasProps): JSX.Element {
@@ -396,7 +413,7 @@ export function Canvas({
             selectedNodeId={selectedNodeId}
             selectedEdge={selectedEdge}
             {...(onSelectEdge === undefined ? {} : { onSelectEdge })}
-            ghost={ghost}
+            ghost={ghost === null ? null : { ...ghost, kind: connectKind }}
           />
           {graph.nodes.map((node) => (
             <NodeCard
@@ -405,6 +422,7 @@ export function Canvas({
               selected={node.id === selectedNodeId}
               onSelect={onSelect}
               onDragStart={handleNodeDragStart}
+              {...(roleTagFor(graph, node.id) === undefined ? {} : { roleTag: roleTagFor(graph, node.id) as string })}
               {...(ports === undefined ? {} : { ports })}
             />
           ))}
@@ -425,7 +443,39 @@ export function Canvas({
             note !== null ? 'border-danger/50 bg-danger/10 text-danger' : 'border-accent/50 bg-surface-2 text-fg'
           }`}
         >
-          {note ?? `Connecting from ${armedName}: use the top dot of the agent that should run after it. Esc cancels.`}
+          {note ??
+            `Connecting from ${armedName}: use the top dot of the agent that should ${
+              connectKind === 'delegates' ? 'be its helper' : 'run after it'
+            }. Esc cancels.`}
+        </div>
+      )}
+
+      {editable && onConnectKindChange !== undefined && (
+        <div
+          role="radiogroup"
+          aria-label="New connection means"
+          className="absolute right-2 top-2 z-20 inline-flex overflow-hidden rounded-md border border-border-strong bg-surface-2 text-xs"
+        >
+          {(
+            [
+              ['pipeline', 'Runs after', 'Pipeline: the next agent gets this one\'s final message as its prompt'],
+              ['delegates', 'Delegates to', 'Delegation: a lead agent hands work to a helper subagent'],
+            ] as const
+          ).map(([kind, label, hint]) => (
+            <button
+              key={kind}
+              type="button"
+              role="radio"
+              aria-checked={connectKind === kind}
+              title={hint}
+              onClick={() => onConnectKindChange(kind)}
+              className={`px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                connectKind === kind ? 'bg-accent text-accent-fg' : 'text-fg-muted hover:bg-muted hover:text-fg'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
 

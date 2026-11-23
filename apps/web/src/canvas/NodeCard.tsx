@@ -32,6 +32,8 @@ export interface NodeCardProps {
   /** Starts a drag. Omitted by a read-only consumer of this card. */
   onDragStart?: (nodeId: string, event: React.PointerEvent<HTMLDivElement>) => void;
   ports?: NodePorts;
+  /** "Lead · 2 helpers" / "Helper of X": what delegation edges make of this node. */
+  roleTag?: string;
 }
 
 const FOCUS_RING =
@@ -57,7 +59,7 @@ const PORT =
  * card itself is the target, so activating a port with the keyboard does not
  * also select the card and swallow the activation.
  */
-export function NodeCard({ node, selected, onSelect, onDragStart, ports }: NodeCardProps): JSX.Element {
+export function NodeCard({ node, selected, onSelect, onDragStart, ports, roleTag }: NodeCardProps): JSX.Element {
   const armed = ports?.armedFrom === node.id;
   const someoneArmed = ports !== undefined && ports.armedFrom !== null && ports.armedFrom !== node.id;
   return (
@@ -87,7 +89,14 @@ export function NodeCard({ node, selected, onSelect, onDragStart, ports }: NodeC
       <span className="truncate text-xs text-fg-muted">
         {PROVIDER_LABEL[node.provider]} · {node.model ?? 'default model'}
       </span>
-      <span className="truncate text-[11px] text-fg-muted">{node.configName}</span>
+      <span className="truncate text-[11px] text-fg-muted">
+        {node.configName}
+        {roleTag !== undefined && (
+          <span data-role-tag="" className="ml-1.5 rounded border border-border-strong px-1 text-fg">
+            {roleTag}
+          </span>
+        )}
+      </span>
       {ports !== undefined && (
         <>
           <button

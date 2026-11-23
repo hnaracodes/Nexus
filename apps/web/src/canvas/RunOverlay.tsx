@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { AgentId } from '@syncode/protocol/events';
 import type { AgentStatus, FleetEntry } from '@syncode/protocol/wire';
+import { edgeKind, pipelineEdges } from './graph.js';
 import type { Graph } from './graph.js';
 
 /**
@@ -74,10 +75,16 @@ export function computeRunStates(
   }
 
   const fleetById = new Map(fleet.map((entry) => [entry.agentId, entry]));
-  const hasIncomingEdge = new Set(graph.edges.map((edge) => edge.to));
+  const hasIncomingEdge = new Set(pipelineEdges(graph.edges).map((edge) => edge.to));
+  // A helper is not an agent of its own: it runs inside its lead, so it is as
+  // far along as the lead is.
+  const leadOfHelper = new Map(
+    graph.edges.filter((e) => edgeKind(e) === 'delegates').map((e) => [e.to, e.from] as const),
+  );
 
   for (const node of graph.nodes) {
-    const agentId = nodeAgentIds.get(node.id);
+    const leadId = leadOfHelper.get(node.id);
+    const agentId = nodeAgentIds.get(leadId ?? node.id);
 
     if (agentId !== undefined) {
       const live = fleetById.get(agentId);
@@ -101,7 +108,7 @@ export function computeRunStates(
     // upstream finished (that file's own "PULL, NOT PUSH" comment) — so an
     // unassigned node with a real upstream edge is, by construction, still
     // blocked on it.
-    states.set(node.id, hasIncomingEdge.has(node.id) ? WAITING : NOT_SPAWNED);
+    states.set(node.id, hasIncomingEdge.has(node.id) || leadId !== undefined ? WAITING : NOT_SPAWNED);
   }
 
   return states;

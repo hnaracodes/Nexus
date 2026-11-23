@@ -32,9 +32,65 @@ export interface Node {
  *  not a reference, so it can legally name a node that does not exist; that
  *  is precisely what `validate` must catch (plan: "an edge naming a node
  *  that does not exist is invalid, not ignored"). */
+export type EdgeKind = 'pipeline' | 'delegates';
+
+/** `kind` absent means `pipeline` - every workflow saved before delegation
+ *  existed. `delegates`: `from` is a lead that runs as ONE agent with `to` as
+ *  an SDK subagent (a helper); `to` never runs as its own agent. */
 export interface Edge {
   from: string;
   to: string;
+  kind?: EdgeKind;
+}
+
+export function edgeKind(edge: Pick<Edge, 'kind'>): EdgeKind {
+  return edge.kind === 'delegates' ? 'delegates' : 'pipeline';
+}
+
+export function pipelineEdges(edges: readonly Edge[]): Edge[] {
+  return edges.filter((e) => edgeKind(e) === 'pipeline');
+}
+
+/**
+ * Delegation rules, mirrored from the server's `workflowGraph.ts` (the server
+ * has the last word). One level deep; a helper is not also in the pipeline;
+ * no self-delegation or loop; no pair connected twice.
+ */
+export function delegationProblems(nodes: readonly Node[], edges: readonly Edge[]): string[] {
+  const name = (id: string): string => nodes.find((n) => n.id === id)?.displayName ?? id;
+  const delegating = edges.filter((e) => edgeKind(e) === 'delegates');
+  if (delegating.length === 0) return [];
+  const problems: string[] = [];
+  const helpers = new Set(delegating.map((e) => e.to));
+  const leads = new Set(delegating.map((e) => e.from));
+  const seen = new Set<string>();
+  for (const e of edges) {
+    const key = `${e.from}->${e.to}`;
+    if (seen.has(key)) problems.push(`"${name(e.from)}" and "${name(e.to)}" are connected twice.`);
+    seen.add(key);
+  }
+  for (const e of delegating) {
+    if (e.from === e.to) problems.push(`"${name(e.from)}" cannot delegate to itself.`);
+  }
+  for (const id of leads) {
+    if (helpers.has(id)) {
+      const lead = delegating.find((e) => e.to === id);
+      problems.push(
+        `"${name(id)}" is a helper of "${name(lead?.from ?? id)}", so it cannot also delegate: helpers are one level deep.`,
+      );
+    }
+  }
+  for (const e of edges) {
+    if (edgeKind(e) !== 'pipeline') continue;
+    for (const id of [e.from, e.to]) {
+      if (helpers.has(id)) {
+        problems.push(
+          `"${name(id)}" is a helper, so it cannot also run in the pipeline ("${name(e.from)}" -> "${name(e.to)}"). A helper only runs when its lead delegates to it.`,
+        );
+      }
+    }
+  }
+  return [...new Set(problems)];
 }
 
 export interface Graph {
@@ -135,7 +191,8 @@ export function detectCycle(nodes: Node[], edges: Edge[]): string[] | null {
  */
 export function readyNodes(graph: Graph, completed: Set<string>): string[] {
   const upstreamOf = new Map<string, string[]>();
-  for (const edge of graph.edges) {
+  const helperIds = new Set(graph.edges.filter((e) => edgeKind(e) === 'delegates').map((e) => e.to));
+  for (const edge of pipelineEdges(graph.edges)) {
     const upstream = upstreamOf.get(edge.to);
     if (upstream) upstream.push(edge.from);
     else upstreamOf.set(edge.to, [edge.from]);
@@ -143,7 +200,7 @@ export function readyNodes(graph: Graph, completed: Set<string>): string[] {
 
   const ready: string[] = [];
   for (const node of graph.nodes) {
-    if (completed.has(node.id)) continue;
+    if (completed.has(node.id) || helperIds.has(node.id)) continue; // a helper never starts on its own
     const upstream = upstreamOf.get(node.id) ?? [];
     if (upstream.every((id) => completed.has(id))) ready.push(node.id);
   }
@@ -221,7 +278,10 @@ export function validate(graph: Graph): ValidationResult {
     }
   }
 
-  const cycle = detectCycle(graph.nodes, graph.edges);
+  problems.push(...delegationProblems(graph.nodes, graph.edges));
+
+  // Only pipeline edges order a run; delegation is not a dependency.
+  const cycle = detectCycle(graph.nodes, pipelineEdges(graph.edges));
   if (cycle) {
     problems.push(`Workflow has a cycle: ${[...cycle, cycle[0]].join(' -> ')}.`);
   }

@@ -1,6 +1,6 @@
 import type { AgentProvider } from '@syncode/protocol/events';
-import { detectCycle, topologicalLayers, validate } from './graph.js';
-import type { Edge, Graph, Node } from './graph.js';
+import { delegationProblems, detectCycle, edgeKind, pipelineEdges, topologicalLayers, validate } from './graph.js';
+import type { Edge, EdgeKind, Graph, Node } from './graph.js';
 import { MAX_NAME, uniqueName } from './presets.js';
 
 /**
@@ -146,14 +146,30 @@ function nameOf(graph: Graph, id: string): string {
   return graph.nodes.find((n) => n.id === id)?.displayName ?? id;
 }
 
-/** `from` runs before `to`. Refusals are human sentences naming display names. */
-export function addEdge(graph: Graph, from: string, to: string): EdgeResult {
+/**
+ * Connect `from` to `to`. `pipeline` (default): `to` runs after `from`.
+ * `delegates`: `from` is a lead that may hand work to `to`, a helper.
+ * Refusals are human sentences naming display names.
+ */
+export function addEdge(graph: Graph, from: string, to: string, kind: EdgeKind = 'pipeline'): EdgeResult {
   const ids = new Set(graph.nodes.map((n) => n.id));
   if (!ids.has(from) || !ids.has(to)) return { ok: false, reason: 'One of those agents no longer exists.' };
-  if (from === to) return { ok: false, reason: 'A node cannot run after itself.' };
+  if (from === to) {
+    return {
+      ok: false,
+      reason: kind === 'delegates' ? 'An agent cannot delegate to itself.' : 'A node cannot run after itself.',
+    };
+  }
   if (graph.edges.some((e) => e.from === from && e.to === to)) return { ok: false, reason: 'Already connected.' };
-  const candidate: Edge = { from, to };
-  const cycle = detectCycle(graph.nodes, [...graph.edges, candidate]);
+  const candidate: Edge = kind === 'delegates' ? { from, to, kind } : { from, to };
+  return checkedWith(graph, [...graph.edges, candidate]);
+}
+
+/** Accepts `edges` as the graph's new edge list only if it still validates. */
+function checkedWith(graph: Graph, edges: Edge[]): EdgeResult {
+  const problems = delegationProblems(graph.nodes, edges);
+  if (problems.length > 0) return { ok: false, reason: problems[0] as string };
+  const cycle = detectCycle(graph.nodes, pipelineEdges(edges));
   if (cycle) {
     const path = [...cycle, cycle[0] as string].map((id) => nameOf(graph, id)).join(' -> ');
     return {
@@ -161,7 +177,15 @@ export function addEdge(graph: Graph, from: string, to: string): EdgeResult {
       reason: `That would make a loop: ${path}, so the workflow could never finish.`,
     };
   }
-  return { ok: true, graph: { ...graph, edges: [...graph.edges, candidate] } };
+  return { ok: true, graph: { ...graph, edges } };
+}
+
+/** Switch an existing connection between pipeline and delegates, re-checking every rule. */
+export function setEdgeKind(graph: Graph, from: string, to: string, kind: EdgeKind): EdgeResult {
+  const edges: Edge[] = graph.edges.map((e) =>
+    e.from === from && e.to === to ? (kind === 'delegates' ? { from, to, kind } : { from, to }) : e,
+  );
+  return checkedWith(graph, edges);
 }
 
 export function removeEdge(graph: Graph, from: string, to: string): Graph {
@@ -169,6 +193,11 @@ export function removeEdge(graph: Graph, from: string, to: string): Graph {
 }
 
 // ----------------------------------------------------------- wire shape ---
+
+/** A pipeline edge serialises exactly as it always did (no `kind`). */
+function wireEdge(e: Edge): Edge {
+  return edgeKind(e) === 'delegates' ? { from: e.from, to: e.to, kind: 'delegates' } : { from: e.from, to: e.to };
+}
 
 /**
  * The body `POST /crews` accepts (`configStore.ts` parseCrew): top-level keys
@@ -195,7 +224,7 @@ export function toCrewBody(name: string, graph: Graph) {
         x: finite(n.x, 0),
         y: finite(n.y, 0),
       })),
-      edges: graph.edges.map((e) => ({ from: e.from, to: e.to })),
+      edges: graph.edges.map(wireEdge),
     },
   };
 }
@@ -214,7 +243,7 @@ export function fromCrew(crew: { graph?: Graph }): Graph {
       x: finite(n.x, 0),
       y: finite(n.y, 0),
     })),
-    edges: g.edges.map((e) => ({ from: e.from, to: e.to })),
+    edges: g.edges.map(wireEdge),
   };
 }
 
@@ -311,7 +340,19 @@ export function saveBlockers(name: string, graph: Graph, configNames: ReadonlySe
   return out;
 }
 
-/** Ids of the nodes that run directly before `id`. */
+/** Ids of the nodes that run directly before `id` (pipeline edges only). */
 export function upstreamOf(graph: Graph, id: string): string[] {
-  return graph.edges.filter((e) => e.to === id).map((e) => e.from);
+  return pipelineEdges(graph.edges)
+    .filter((e) => e.to === id)
+    .map((e) => e.from);
+}
+
+/** Ids of the helpers `id` delegates to. */
+export function helpersOf(graph: Graph, id: string): string[] {
+  return graph.edges.filter((e) => edgeKind(e) === 'delegates' && e.from === id).map((e) => e.to);
+}
+
+/** Ids of the leads that delegate to `id`. */
+export function leadsOf(graph: Graph, id: string): string[] {
+  return graph.edges.filter((e) => edgeKind(e) === 'delegates' && e.to === id).map((e) => e.from);
 }

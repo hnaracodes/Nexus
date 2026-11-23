@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AGENT_PROVIDERS } from '@syncode/protocol/events';
 import type { AgentProvider } from '@syncode/protocol/events';
 import type { ApiResult, SavedConfig } from './api.js';
-import type { Node } from './graph.js';
+import type { EdgeKind, Node } from './graph.js';
 import { PROVIDER_LABEL } from './fleetStatus.js';
 import type { ConfigBody } from './presets.js';
 
@@ -26,6 +26,12 @@ export interface NodeInspectorProps {
   onUpdateNode: (patch: Partial<Omit<Node, 'id'>>) => void;
   /** Returns the server/graph's refusal sentence, or null on success. */
   onToggleUpstream: (otherId: string, checked: boolean) => string | null;
+  /** Ids of the helpers this node delegates to (it is then a "lead"). */
+  helpers?: readonly string[];
+  /** Display names of the leads that delegate to this node. */
+  leadNames?: readonly string[];
+  /** Same contract as `onToggleUpstream`, for "delegates to". */
+  onToggleHelper?: (otherId: string, checked: boolean) => string | null;
   onDeleteNode: () => void;
   /** Save the config under its current name (shared by everything using it). */
   onApply: (body: ConfigBody) => Promise<ApiResult<SavedConfig>>;
@@ -54,6 +60,7 @@ export function NodeInspector(props: NodeInspectorProps): JSX.Element {
   const [newName, setNewName] = useState('');
   const [problems, setProblems] = useState<string[]>([]);
   const [reason, setReason] = useState<string | null>(null);
+  const [helperReason, setHelperReason] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -108,6 +115,7 @@ export function NodeInspector(props: NodeInspectorProps): JSX.Element {
       <label className="flex flex-col gap-1">
         <span className="text-fg-muted">Provider</span>
         <select
+          aria-label="Provider"
           value={node.provider}
           onChange={(e) => props.onUpdateNode({ provider: e.target.value as AgentProvider })}
           className={FIELD}
@@ -214,6 +222,37 @@ export function NodeInspector(props: NodeInspectorProps): JSX.Element {
         )}
       </fieldset>
 
+      {props.onToggleHelper !== undefined && (
+        <fieldset className="flex flex-col gap-1 rounded-md border border-border p-2">
+          <legend className="px-1 text-fg-muted">Delegates to (helpers)</legend>
+          <p className="text-[11px] text-fg-muted">
+            Helpers run inside this agent as subagents it can call, one level deep. They are not separate steps.
+          </p>
+          {(props.leadNames?.length ?? 0) > 0 && (
+            <p className="text-fg-muted">This agent is itself a helper of {props.leadNames?.join(', ')}, so it cannot delegate.</p>
+          )}
+          {others.length === 0 && <p className="text-fg-muted">No other agents on the canvas.</p>}
+          {others.map((o) => (
+            <label key={o.id} className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={props.helpers?.includes(o.id) ?? false}
+                onChange={(e) => {
+                  const refused = props.onToggleHelper?.(o.id, e.target.checked) ?? null;
+                  setHelperReason(refused);
+                }}
+              />
+              {o.displayName}
+            </label>
+          ))}
+          {helperReason !== null && (
+            <p role="alert" className="text-danger">
+              {helperReason}
+            </p>
+          )}
+        </fieldset>
+      )}
+
       <button type="button" onClick={props.onDeleteNode} className={`${BTN} self-start border-danger/45 text-danger hover:bg-danger/10`}>
         Delete agent
       </button>
@@ -221,12 +260,50 @@ export function NodeInspector(props: NodeInspectorProps): JSX.Element {
   );
 }
 
-export function EdgeInspector(props: { fromName: string; toName: string; onDelete: () => void }): JSX.Element {
+export function EdgeInspector(props: {
+  fromName: string;
+  toName: string;
+  onDelete: () => void;
+  /** Defaults to a pipeline edge. */
+  kind?: EdgeKind;
+  /** Returns the refusal sentence, or null on success. Omitted = no switch shown. */
+  onChangeKind?: (kind: EdgeKind) => string | null;
+}): JSX.Element {
+  const [reason, setReason] = useState<string | null>(null);
+  const kind = props.kind ?? 'pipeline';
   return (
     <div className="flex flex-col gap-3 text-xs text-fg">
       <p>
-        <strong>{props.fromName}</strong> runs before <strong>{props.toName}</strong>.
+        {kind === 'delegates' ? (
+          <>
+            <strong>{props.fromName}</strong> delegates to <strong>{props.toName}</strong>: it runs as a helper
+            subagent inside {props.fromName}.
+          </>
+        ) : (
+          <>
+            <strong>{props.fromName}</strong> runs before <strong>{props.toName}</strong>.
+          </>
+        )}
       </p>
+      {props.onChangeKind !== undefined && (
+        <label className="flex flex-col gap-1">
+          <span className="text-fg-muted">Connection type</span>
+          <select
+            aria-label="Connection type"
+            value={kind}
+            onChange={(e) => setReason(props.onChangeKind?.(e.target.value as EdgeKind) ?? null)}
+            className={FIELD}
+          >
+            <option value="pipeline">Runs after (pipeline)</option>
+            <option value="delegates">Delegates to (helper subagent)</option>
+          </select>
+        </label>
+      )}
+      {reason !== null && (
+        <p role="alert" className="text-danger">
+          {reason}
+        </p>
+      )}
       <button type="button" onClick={props.onDelete} className={`${BTN} self-start border-danger/45 text-danger hover:bg-danger/10`}>
         Delete connection
       </button>
