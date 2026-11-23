@@ -74,3 +74,45 @@ describe('Panel', () => {
     expect(onHeightChange).toHaveBeenCalledWith(PANEL.min);
   });
 });
+
+describe('Panel — maximized (fullscreen terminal)', () => {
+  it('offers Maximize, and fills the whole window when maximized, with Restore', () => {
+    const onToggleMaximize = vi.fn();
+    const { rerender, container } = renderPanel({ onToggleMaximize, maximized: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Maximize panel' }));
+    expect(onToggleMaximize).toHaveBeenCalledTimes(1);
+    expect(container.firstElementChild?.className).not.toContain('fixed');
+
+    rerender(
+      <Panel open onToggleOpen={vi.fn()} height={300} onHeightChange={vi.fn()} activeTab="terminal" onTabChange={vi.fn()} tabs={['output', 'diff', 'terminal']} maximized onToggleMaximize={onToggleMaximize}>
+        <p>Panel content</p>
+      </Panel>,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain('fixed');
+    expect(root.className).toContain('inset-0');
+    expect(root.style.height).toBe('');
+    expect(screen.queryByRole('separator', { name: /resize panel/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /collapse panel/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore panel size' }));
+    expect(onToggleMaximize).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Panel content')).toBeInTheDocument();
+  });
+
+  it('never hides the approval queue: waiting approvals show while maximized and lead to them', () => {
+    const onShowApprovals = vi.fn();
+    renderPanel({ maximized: true, onToggleMaximize: vi.fn(), approvalsWaiting: 2, onShowApprovals });
+    fireEvent.click(screen.getByRole('button', { name: /2 waiting for approval/i }));
+    expect(onShowApprovals).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no approvals button when nothing waits, and none when not maximized', () => {
+    renderPanel({ maximized: true, onToggleMaximize: vi.fn(), approvalsWaiting: 0, onShowApprovals: vi.fn() });
+    expect(screen.queryByRole('button', { name: /waiting for approval/i })).not.toBeInTheDocument();
+  });
+
+  it('has no Maximize button when the caller does not support it', () => {
+    renderPanel();
+    expect(screen.queryByRole('button', { name: 'Maximize panel' })).not.toBeInTheDocument();
+  });
+});

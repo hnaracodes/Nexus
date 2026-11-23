@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Minimize2, ShieldAlert } from 'lucide-react';
 import { PANEL, clamp } from '../layout/dimensions.js';
 import { ResizeHandle } from './ResizeHandle.js';
 
@@ -28,6 +28,11 @@ const DEFAULT_TABS: PanelTab[] = ['output', 'diff'];
  * `height`/`onHeightChange` are controlled so a resize survives whatever else
  * re-renders the shell. Collapsed, the header stays (`PANEL.collapsed`), so the
  * control to reopen it is always reachable.
+ *
+ * Maximized (the fullscreen terminal), the panel covers the whole window —
+ * the aux bar with the approval queue included. So while maximized, anything
+ * waiting for approval is shown in the panel's own header and one click away:
+ * going fullscreen must never hide a decision the room is waiting on.
  */
 export function Panel({
   open,
@@ -37,6 +42,10 @@ export function Panel({
   activeTab,
   onTabChange,
   tabs = DEFAULT_TABS,
+  maximized = false,
+  onToggleMaximize,
+  approvalsWaiting = 0,
+  onShowApprovals,
   children,
 }: {
   open: boolean;
@@ -47,18 +56,29 @@ export function Panel({
   onTabChange: (tab: PanelTab) => void;
   /** Which tabs to show, in order. Defaults to OUTPUT and DIFF. */
   tabs?: PanelTab[];
+  /** Fill the whole window (e.g. a fullscreen terminal). Needs `onToggleMaximize`. */
+  maximized?: boolean;
+  /** Absent: no Maximize button. */
+  onToggleMaximize?: () => void;
+  /** Requests waiting for a decision — shown in the header while maximized. */
+  approvalsWaiting?: number;
+  onShowApprovals?: () => void;
   /** The active tab's content. */
   children: ReactNode;
 }): JSX.Element {
   const ToggleIcon = open ? ChevronDown : ChevronUp;
   const clamped = clamp(height, PANEL.min, PANEL.max);
+  const full = maximized && open;
+  const showApprovals = full && approvalsWaiting > 0 && onShowApprovals !== undefined;
+  const iconButton =
+    'flex h-6 w-6 items-center justify-center rounded text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent';
 
   return (
     <div
-      className="flex shrink-0 flex-col border-t border-border bg-bg"
-      style={{ height: open ? clamped : PANEL.collapsed }}
+      className={full ? 'fixed inset-0 z-50 flex flex-col bg-bg' : 'flex shrink-0 flex-col border-t border-border bg-bg'}
+      style={full ? undefined : { height: open ? clamped : PANEL.collapsed }}
     >
-      {open && (
+      {open && !full && (
         <ResizeHandle
           label="Resize panel"
           orientation="horizontal"
@@ -91,16 +111,42 @@ export function Panel({
             );
           })}
         </div>
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          aria-expanded={open}
-          aria-label={open ? 'Collapse panel' : 'Expand panel'}
-          title={open ? 'Collapse panel (⌘J)' : 'Expand panel (⌘J)'}
-          className="ml-auto flex h-6 w-6 items-center justify-center rounded text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-        >
-          <ToggleIcon size={14} aria-hidden="true" />
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          {showApprovals && (
+            <button
+              type="button"
+              onClick={onShowApprovals}
+              className="flex h-6 items-center gap-1 rounded border border-warn px-2 text-xs text-warn hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            >
+              <ShieldAlert size={12} aria-hidden="true" />
+              {approvalsWaiting} waiting for approval
+            </button>
+          )}
+          {onToggleMaximize !== undefined && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              aria-pressed={full}
+              aria-label={full ? 'Restore panel size' : 'Maximize panel'}
+              title={full ? 'Restore panel size' : 'Maximize panel (fill the window)'}
+              className={iconButton}
+            >
+              {full ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            </button>
+          )}
+          {!full && (
+            <button
+              type="button"
+              onClick={onToggleOpen}
+              aria-expanded={open}
+              aria-label={open ? 'Collapse panel' : 'Expand panel'}
+              title={open ? 'Collapse panel (⌘J)' : 'Expand panel (⌘J)'}
+              className={iconButton}
+            >
+              <ToggleIcon size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
       {open && (
         <div role="tabpanel" aria-label={TAB_LABELS[activeTab]} className="flex min-h-0 flex-1 flex-col overflow-y-auto">

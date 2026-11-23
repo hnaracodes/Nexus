@@ -382,6 +382,8 @@ function RoomShell({
   const [auxWidth, setAuxWidth] = useState<number>(AUX_BAR.default);
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelHeight, setPanelHeight] = useState<number>(PANEL.default);
+  /** The panel filling the whole window (the fullscreen terminal). */
+  const [panelMaximized, setPanelMaximized] = useState(false);
   const [panelTab, setPanelTab] = useState<PanelTab>('output');
   /** The changed file whose diff the DIFF tab shows. */
   const [diffPath, setDiffPath] = useState<string | null>(null);
@@ -772,9 +774,11 @@ function RoomShell({
     if (hasNew) {
       // Force-open the aux bar on Approvals, even if it was collapsed or on
       // Chat. A person collapsing it by hand is allowed; the next NEW request
-      // opens it again.
+      // opens it again. A maximized panel (fullscreen terminal) would cover
+      // it, so a new request restores the panel too.
       setAuxView('approvals');
       setAuxOpen(true);
+      setPanelMaximized(false);
     }
   }, [hasFleet, fleetApprovals, pendingApprovals]);
 
@@ -823,7 +827,15 @@ function RoomShell({
     { combo: 'escape', handler: handleInterruptHotkey, allowInInput: true, description: 'Interrupt the agent (press twice)' },
     { combo: 'mod+b', handler: () => setSideBarOpen((open) => !open), allowInInput: true, description: 'Toggle the side bar' },
     { combo: 'mod+alt+b', handler: () => setAuxOpen((open) => !open), allowInInput: true, description: 'Toggle the agent bar' },
-    { combo: 'mod+j', handler: () => setPanelOpen((open) => !open), allowInInput: true, description: 'Toggle the panel' },
+    {
+      combo: 'mod+j',
+      handler: () => {
+        setPanelMaximized(false);
+        setPanelOpen((open) => !open);
+      },
+      allowInInput: true,
+      description: 'Toggle the panel',
+    },
     { combo: 'mod+p', handler: () => setQuickOpenOpen(true), allowInInput: true, description: 'Go to file' },
     {
       combo: 'mod+shift+v',
@@ -1056,6 +1068,16 @@ function RoomShell({
               open={panelOpen}
               onToggleOpen={() => setPanelOpen((open) => !open)}
               height={panelHeight}
+              maximized={panelMaximized && panelOpen}
+              onToggleMaximize={() => {
+                setPanelOpen(true);
+                setPanelMaximized((max) => !max);
+              }}
+              approvalsWaiting={approvalCount}
+              onShowApprovals={() => {
+                setPanelMaximized(false);
+                openAux('approvals');
+              }}
               onHeightChange={setPanelHeight}
               activeTab={panelTab}
               onTabChange={(tab) => {
