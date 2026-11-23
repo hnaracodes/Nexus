@@ -9,6 +9,9 @@
  * Everything here is TRANSIENT (I3) and runs through `StreamRedactor` first, so a
  * secret the agent types is scrubbed whole before any client sees it.
  *
+ * Phase 22: the tool-argument -> preview half is `createPreviewFeed`, shared with
+ * the OpenAI/Gemini adapters (`adapterLive.ts`).
+ *
  * Pure apart from the sink: no SDK import, no timers, no I/O.
  */
 import type { AgentId } from '@syncode/protocol/events';
@@ -40,10 +43,6 @@ interface TextBlock {
 interface ToolBlock {
   kind: 'tool';
   toolUseId: string;
-  scanner: PartialJsonScanner;
-  /** Per streamed field (by path key): its redactor, and where its text goes. */
-  fields: Map<string, { redactor: StreamRedactor; hunk: number; field: 'old' | 'new' } | { path: true; raw: string }>;
-  bytes: number;
 }
 type Block = TextBlock | ToolBlock | { kind: 'ignored' };
 
@@ -56,12 +55,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Where a streamed string field of a file tool's input goes. */
+/**
+ * Where a streamed string field of a file tool's input goes. Covers the Anthropic
+ * tools (`file_path`/`old_string`/`new_string`/`content`, `edits[i]`) and the
+ * OpenAI/Gemini adapters' own (`path`/`oldText`/`newText`/`content`).
+ */
 function target(path: JsonPath): { hunk: number; field: 'old' | 'new' } | 'path' | null {
   if (path.length === 1) {
-    if (path[0] === 'file_path') return 'path';
-    if (path[0] === 'old_string') return { hunk: 0, field: 'old' };
-    if (path[0] === 'new_string' || path[0] === 'content') return { hunk: 0, field: 'new' };
+    if (path[0] === 'file_path' || path[0] === 'path') return 'path';
+    if (path[0] === 'old_string' || path[0] === 'oldText') return { hunk: 0, field: 'old' };
+    if (path[0] === 'new_string' || path[0] === 'newText' || path[0] === 'content') return { hunk: 0, field: 'new' };
     return null;
   }
   if (path.length === 3 && path[0] === 'edits' && typeof path[1] === 'number') {
@@ -71,18 +74,36 @@ function target(path: JsonPath): { hunk: number; field: 'old' | 'new' } | 'path'
   return null;
 }
 
-export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPreviewBytes?: number }): LiveStream {
+interface FeedBlock {
+  toolUseId: string;
+  scanner: PartialJsonScanner;
+  /** Per streamed field (by path key): its redactor, and where its text goes. */
+  fields: Map<string, { redactor: StreamRedactor; hunk: number; field: 'old' | 'new' } | { path: true; raw: string }>;
+  bytes: number;
+}
+
+/**
+ * Provider-neutral core: tool-call ARGUMENT JSON, fed in pieces, becomes edit
+ * preview frames. The Anthropic stream and the OpenAI/Gemini adapters differ
+ * only in where the JSON pieces come from; everything after that is here, once.
+ */
+export interface PreviewFeed {
+  /** A file-writing tool call began (its id is the id the logged `tool_start` will carry). */
+  start(toolUseId: string, toolName: PreviewTool, parentToolUseId?: string): void;
+  /** More of that call's argument JSON. */
+  json(toolUseId: string, partial: string): void;
+  /** The call's arguments are complete. */
+  finish(toolUseId: string): void;
+  /** Whether a preview for this call is currently being generated. */
+  has(toolUseId: string): boolean;
+  /** Anything still being typed never happened. */
+  abandonAll(): void;
+  inFlight(): EditPreview[];
+}
+
+export function createPreviewFeed(opts: { agentId: AgentId; sink: LiveSink; maxPreviewBytes?: number }): PreviewFeed {
   const maxBytes = opts.maxPreviewBytes ?? DEFAULT_MAX_PREVIEW_BYTES;
-  /** Keyed by parent tool-use id ('' = top level): a subagent streams separately. */
-  const streams = new Map<string, Stream>();
-  /**
-   * Message ids whose COMPLETE `assistant` message has already arrived. The
-   * real CLI sends that before the stream's `content_block_stop`, so the word a
-   * text redactor still holds must not be released after it: the logged message
-   * has already replaced the stream, and a late tail would sit in chat as an
-   * orphan bubble (seen in the first real-model run).
-   */
-  const completeMessages = new Set<string>();
+  const blocks = new Map<string, FeedBlock>();
   /** The server's own fold of what it sent, so a joiner's snapshot is exact. */
   let previews: Record<string, EditPreview> = {};
 
@@ -102,7 +123,7 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
     send({ kind: 'edit_preview', preview: { ...current, ...change } });
   }
 
-  function append(block: ToolBlock, hunk: number, field: 'old' | 'new', text: string): void {
+  function append(block: FeedBlock, hunk: number, field: 'old' | 'new', text: string): void {
     if (text === '') return;
     const preview = previews[block.toolUseId];
     if (preview === undefined || preview.truncated) return;
@@ -117,44 +138,109 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
     send({ kind: 'edit_preview_text', toolUseId: block.toolUseId, hunk, field, text });
   }
 
-  function onToolJson(block: ToolBlock, partial: string): void {
-    for (const e of block.scanner.push(partial)) {
-      const key = JSON.stringify(e.path);
-      if (e.type === 'scalar') {
-        const last = e.path[e.path.length - 1];
-        if (last === 'replace_all' && e.value === true && previews[block.toolUseId]?.replaceAll !== true) {
-          snapshot(block.toolUseId, { replaceAll: true });
+  return {
+    start(toolUseId, toolName, parentToolUseId) {
+      if (blocks.has(toolUseId)) return;
+      blocks.set(toolUseId, { toolUseId, scanner: new PartialJsonScanner(), fields: new Map(), bytes: 0 });
+      send({
+        kind: 'edit_preview',
+        preview: {
+          toolUseId,
+          agentId: opts.agentId,
+          toolName,
+          path: null,
+          mode: toolName === 'Write' ? 'write' : 'replace',
+          hunks: [],
+          replaceAll: false,
+          streaming: true,
+          truncated: false,
+          ...(parentToolUseId === undefined || parentToolUseId === '' ? {} : { parentToolUseId }),
+        },
+      });
+    },
+
+    json(toolUseId, partial) {
+      const block = blocks.get(toolUseId);
+      if (block === undefined) return;
+      for (const e of block.scanner.push(partial)) {
+        const key = JSON.stringify(e.path);
+        if (e.type === 'scalar') {
+          const last = e.path[e.path.length - 1];
+          if (last === 'replace_all' && e.value === true && previews[block.toolUseId]?.replaceAll !== true) {
+            snapshot(block.toolUseId, { replaceAll: true });
+          }
+          continue;
         }
-        continue;
-      }
-      const where = target(e.path);
-      if (where === null) continue;
-      if (e.type === 'string_start') {
-        block.fields.set(key, where === 'path' ? { path: true, raw: '' } : { redactor: new StreamRedactor(), ...where });
-        continue;
-      }
-      const field = block.fields.get(key);
-      if (field === undefined) continue;
-      if ('path' in field) {
-        if (e.type === 'string_append') field.raw += e.text;
-        else snapshot(block.toolUseId, { path: redactString(field.raw) });
-        continue;
-      }
-      if (e.type === 'string_append') {
-        append(block, field.hunk, field.field, field.redactor.push(e.text));
-      } else {
-        append(block, field.hunk, field.field, field.redactor.flush());
-        if (field.field === 'old') {
-          // Placement switches from "prefix so far" to "exact match" here.
-          const current = previews[block.toolUseId];
-          if (current !== undefined) {
-            const hunks = current.hunks.map((h, i) => (i === field.hunk ? { ...h, oldDone: true } : h));
-            snapshot(block.toolUseId, { hunks });
+        const where = target(e.path);
+        if (where === null) continue;
+        if (e.type === 'string_start') {
+          block.fields.set(key, where === 'path' ? { path: true, raw: '' } : { redactor: new StreamRedactor(), ...where });
+          continue;
+        }
+        const field = block.fields.get(key);
+        if (field === undefined) continue;
+        if ('path' in field) {
+          if (e.type === 'string_append') field.raw += e.text;
+          else snapshot(block.toolUseId, { path: redactString(field.raw) });
+          continue;
+        }
+        if (e.type === 'string_append') {
+          append(block, field.hunk, field.field, field.redactor.push(e.text));
+        } else {
+          append(block, field.hunk, field.field, field.redactor.flush());
+          if (field.field === 'old') {
+            // Placement switches from "prefix so far" to "exact match" here.
+            const current = previews[block.toolUseId];
+            if (current !== undefined) {
+              const hunks = current.hunks.map((h, i) => (i === field.hunk ? { ...h, oldDone: true } : h));
+              snapshot(block.toolUseId, { hunks });
+            }
           }
         }
       }
-    }
-  }
+    },
+
+    finish(toolUseId) {
+      const block = blocks.get(toolUseId);
+      blocks.delete(toolUseId);
+      if (block === undefined) return;
+      for (const field of block.fields.values()) {
+        if (!('path' in field)) append(block, field.hunk, field.field, field.redactor.flush());
+      }
+      if (previews[toolUseId] !== undefined) {
+        send({ kind: 'edit_preview_end', toolUseId, reason: 'complete' });
+      }
+    },
+
+    has(toolUseId) {
+      return blocks.has(toolUseId);
+    },
+
+    abandonAll() {
+      for (const toolUseId of Object.keys(previews)) {
+        send({ kind: 'edit_preview_end', toolUseId, reason: 'abandoned' });
+      }
+      blocks.clear();
+    },
+
+    inFlight() {
+      return Object.values(previews);
+    },
+  };
+}
+
+export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPreviewBytes?: number }): LiveStream {
+  const feed = createPreviewFeed(opts);
+  /** Keyed by parent tool-use id ('' = top level): a subagent streams separately. */
+  const streams = new Map<string, Stream>();
+  /**
+   * Message ids whose COMPLETE `assistant` message has already arrived. The
+   * real CLI sends that before the stream's `content_block_stop`, so the word a
+   * text redactor still holds must not be released after it: the logged message
+   * has already replaced the stream, and a late tail would sit in chat as an
+   * orphan bubble (seen in the first real-model run).
+   */
+  const completeMessages = new Set<string>();
 
   function endBlock(stream: Stream, index: number): void {
     const block = stream.blocks.get(index);
@@ -168,12 +254,7 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
       return;
     }
     if (block.kind !== 'tool') return;
-    for (const field of block.fields.values()) {
-      if (!('path' in field)) append(block, field.hunk, field.field, field.redactor.flush());
-    }
-    if (previews[block.toolUseId] !== undefined) {
-      send({ kind: 'edit_preview_end', toolUseId: block.toolUseId, reason: 'complete' });
-    }
+    feed.finish(block.toolUseId);
   }
 
   return {
@@ -209,24 +290,8 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
           if (cb['type'] === 'text') {
             stream.blocks.set(index, { kind: 'text', redactor: new StreamRedactor() });
           } else if (cb['type'] === 'tool_use' && typeof cb['id'] === 'string' && PREVIEW_TOOLS.has(String(cb['name']))) {
-            const toolName = cb['name'] as PreviewTool;
-            const block: ToolBlock = { kind: 'tool', toolUseId: cb['id'], scanner: new PartialJsonScanner(), fields: new Map(), bytes: 0 };
-            stream.blocks.set(index, block);
-            send({
-              kind: 'edit_preview',
-              preview: {
-                toolUseId: cb['id'],
-                agentId: opts.agentId,
-                toolName,
-                path: null,
-                mode: toolName === 'Write' ? 'write' : 'replace',
-                hunks: [],
-                replaceAll: false,
-                streaming: true,
-                truncated: false,
-                ...(parent === '' ? {} : { parentToolUseId: parent }),
-              },
-            });
+            stream.blocks.set(index, { kind: 'tool', toolUseId: cb['id'] });
+            feed.start(cb['id'], cb['name'] as PreviewTool, parent);
           } else {
             stream.blocks.set(index, { kind: 'ignored' });
           }
@@ -242,7 +307,7 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
               opts.sink({ kind: 'assistant_delta', messageId: stream.messageId, text: released });
             }
           } else if (block.kind === 'tool' && delta['type'] === 'input_json_delta' && typeof delta['partial_json'] === 'string') {
-            onToolJson(block, delta['partial_json']);
+            feed.json(block.toolUseId, delta['partial_json']);
           }
           return;
         }
@@ -255,14 +320,12 @@ export function createLiveStream(opts: { agentId: AgentId; sink: LiveSink; maxPr
     },
 
     abandonAll() {
-      for (const toolUseId of Object.keys(previews)) {
-        send({ kind: 'edit_preview_end', toolUseId, reason: 'abandoned' });
-      }
+      feed.abandonAll();
       streams.clear();
     },
 
     inFlight() {
-      return Object.values(previews);
+      return feed.inFlight();
     },
   };
 }

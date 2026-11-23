@@ -51,6 +51,8 @@ import type { AgentRuntime, Interrupter, ModelChoice } from './types.js';
 import type { EmitFn, SynCodeTool, ToolCallResult } from './tools.js';
 import { buildSynCodeTools, dispatchToolCall } from './tools.js';
 import { guardGeminiTools } from './toolGuard.js';
+import { createAdapterLive } from '../live/adapterLive.js';
+import type { LiveSink } from '../live/liveStream.js';
 
 export type { EmitFn } from './tools.js';
 
@@ -124,6 +126,8 @@ export interface GeminiDeps {
   /** Static fallback for `listModels()`. See that method for why the live
    *  answer, when there is one, is preferred over this. */
   models?: readonly ModelChoice[];
+  /** Phase 22: transient live channel (chat deltas, edit previews); bound per agent by ws.ts. Never logged. */
+  live?: LiveSink;
 }
 
 /**
@@ -228,6 +232,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
     );
   const nexusTools = buildSynCodeTools(room);
   const turns = createTurnGate();
+  const live = createAdapterLive(deps.live);
 
   const functionDeclarations = nexusTools.map(toFunctionDeclaration);
   const defaultTools: ToolListUnion = functionDeclarations.length > 0 ? [{ functionDeclarations }] : [];
@@ -353,13 +358,32 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
 
         let text = '';
         const calls: FunctionCall[] = [];
+        /** One id per call, minted on arrival so the preview, the logged
+         *  `tool_start` and the function response all agree. */
+        const callIds = new Map<FunctionCall, string>();
+        // The id the logged `assistant_message` will carry, minted up front so
+        // streamed deltas and the final message are the same bubble.
+        const messageId = mintId('msg');
+        live.beginMessage(messageId);
         try {
           for await (const chunk of stream) {
             if (myGen !== generation) return;
-            if (typeof chunk.text === 'string' && chunk.text !== '') text += chunk.text;
-            if (chunk.functionCalls !== undefined) calls.push(...chunk.functionCalls);
+            if (typeof chunk.text === 'string' && chunk.text !== '') {
+              text += chunk.text;
+              live.text(chunk.text);
+            }
+            if (chunk.functionCalls !== undefined) {
+              for (const call of chunk.functionCalls) {
+                const id = call.id ?? mintId('call');
+                callIds.set(call, id);
+                calls.push(call);
+                // Gemini delivers a call whole: preview it now, before the gate decides.
+                live.toolWhole(id, call.name ?? '', call.args ?? {});
+              }
+            }
           }
         } catch (error) {
+          live.abandonAll();
           if (myGen !== generation) return;
           emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
           break;
@@ -367,12 +391,12 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
 
         if (myGen !== generation) return;
 
-        // Deltas were accumulated above and never emitted — only the
-        // completed message is (matches `agent.ts`'s `translate()`: "Streaming
-        // text deltas produce NO event"). This adapter has no channel to a
-        // transient `assistant_delta` frame in the first place: `emit` only
-        // carries `UnsequencedEvent`, i.e. things the log remembers.
-        if (text !== '') emit({ type: 'assistant_message', messageId: mintId('msg'), text });
+        // Release the redactor's held tail BEFORE the logged message, never after.
+        live.endMessage();
+
+        // Deltas went out on the transient live channel (`live`), never `emit`:
+        // `emit` carries only what the log remembers, i.e. the completed message.
+        if (text !== '') emit({ type: 'assistant_message', messageId, text });
 
         // Record what the model produced this round, win or lose, so the
         // NEXT round (or the next turn) has it in context. Skipped only when
@@ -390,7 +414,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
         const responseParts: Part[] = [];
         for (const call of calls) {
           if (myGen !== generation) return; // no further tool calls dispatched
-          const toolUseId = call.id ?? mintId('call');
+          const toolUseId = callIds.get(call) ?? call.id ?? mintId('call');
           const result: ToolCallResult = await dispatchToolCall({
             tools: nexusTools,
             gate,
@@ -425,6 +449,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
       }
     } finally {
       controller = null;
+      live.abandonAll();
     }
 
     if (myGen !== generation) return; // interrupted at the very end of the loop
@@ -446,6 +471,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
       // reads `generation`, and this is what actually makes "no further tool
       // calls dispatched, no further events emitted" true.
       generation += 1;
+      live.abandonAll();
       // Best-effort on top of that, not instead of it. Verified against the
       // installed `@google/genai@2.21.0` types
       // (`dist/node/node.d.ts`, `GenerateContentConfig.abortSignal`):
@@ -475,6 +501,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
     stop(): void {
       clearWatchdog();
       generation += 1;
+      live.abandonAll();
       controller?.abort();
     },
 

@@ -21,6 +21,18 @@ import { PRIMARY_AGENT_ID } from './events.js';
 export type PreviewTool = 'Edit' | 'MultiEdit' | 'Write';
 export const PREVIEW_TOOLS: ReadonlySet<string> = new Set<PreviewTool>(['Edit', 'MultiEdit', 'Write']);
 
+/**
+ * The preview shape a file-writing tool maps to, or null when it has none. The
+ * Anthropic names map to themselves; the OpenAI/Gemini adapters' own tools
+ * (`edit_file`, `write_file` in server/runtime/tools.ts) map to Edit / Write.
+ */
+export function previewToolFor(toolName: string): PreviewTool | null {
+  if (PREVIEW_TOOLS.has(toolName)) return toolName as PreviewTool;
+  if (toolName === 'edit_file') return 'Edit';
+  if (toolName === 'write_file') return 'Write';
+  return null;
+}
+
 export interface EditPreviewHunk {
   /** The text being replaced (empty for a Write). */
   old: string;
@@ -115,19 +127,28 @@ export function previewFromToolStart(event: {
   /** `null` and absent both mean top level, as on a logged `tool_start`. */
   parentToolUseId?: string | null;
 }): EditPreview | null {
-  if (!PREVIEW_TOOLS.has(event.toolName) || !isRecord(event.input)) return null;
-  const input = event.input;
+  const tool = previewToolFor(event.toolName);
+  if (tool === null || !isRecord(event.input)) return null;
+  const raw = event.input;
+  // The adapters' tools name their arguments differently; normalise to the
+  // Anthropic spelling so one reader below serves both.
+  const input: Record<string, unknown> =
+    event.toolName === 'edit_file'
+      ? { file_path: raw['path'], old_string: raw['oldText'], new_string: raw['newText'] }
+      : event.toolName === 'write_file'
+        ? { file_path: raw['path'], content: raw['content'] }
+        : raw;
   const path = str(input['file_path']);
   if (path === null) return null;
   const done = (old: string, text: string): EditPreviewHunk => ({ old, new: text, oldDone: true, newDone: true });
   let hunks: EditPreviewHunk[];
   let mode: EditPreview['mode'] = 'replace';
-  if (event.toolName === 'Write') {
+  if (tool === 'Write') {
     const content = str(input['content']);
     if (content === null) return null;
     hunks = [done('', content)];
     mode = 'write';
-  } else if (event.toolName === 'MultiEdit') {
+  } else if (tool === 'MultiEdit') {
     const edits = input['edits'];
     if (!Array.isArray(edits)) return null;
     hunks = [];
@@ -147,7 +168,7 @@ export function previewFromToolStart(event: {
   return {
     toolUseId: event.toolUseId,
     agentId: event.agentId ?? PRIMARY_AGENT_ID,
-    toolName: event.toolName as PreviewTool,
+    toolName: tool,
     path,
     mode,
     hunks,

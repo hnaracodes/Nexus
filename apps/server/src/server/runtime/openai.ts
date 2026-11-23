@@ -14,6 +14,8 @@ import type { Batch, PendingPrompt } from '../turnGate.js';
 import { buildSynCodeTools, dispatchToolCall } from './tools.js';
 import type { EmitFn, SynCodeTool, ToolCallResult } from './tools.js';
 import { guardOpenAiTools } from './toolGuard.js';
+import { createAdapterLive } from '../live/adapterLive.js';
+import type { LiveSink } from '../live/liveStream.js';
 import type { AgentRuntime, Interrupter, ModelChoice } from './types.js';
 
 export type { EmitFn } from './tools.js';
@@ -99,6 +101,8 @@ export interface OpenAiDeps {
   visibility?: RequestVisibility;
   /** Static fallback for `listModels()`. */
   models?: readonly ModelChoice[];
+  /** Phase 22: transient live channel (chat deltas, edit previews); bound per agent by ws.ts. Never logged. */
+  live?: LiveSink;
 }
 
 /** See `agent.ts`'s twin: comfortably above the gate's own 120s decision
@@ -261,6 +265,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
     );
   const nexusTools = buildSynCodeTools(room);
   const turns = createTurnGate();
+  const live = createAdapterLive(deps.live);
 
   const outboundTools: readonly unknown[] = deps.tools ?? nexusTools.map(toFunctionTool);
 
@@ -373,16 +378,43 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
         let text = '';
         const calls: Array<{ call_id: string; name: string; arguments: string }> = [];
         let failure: string | null = null;
+        // The id the logged `assistant_message` will carry, minted up front so
+        // streamed deltas and the final message are the same bubble.
+        const messageId = mintId('msg');
+        live.beginMessage(messageId);
+        /** Streaming function calls: output item id -> call id (the toolUseId). */
+        const streaming = new Map<string, string>();
 
         try {
           for await (const event of stream) {
             if (myGen !== generation) return;
             if (event.type === 'response.output_text.delta') {
               text += event.delta;
+              live.text(event.delta);
+              continue;
+            }
+            if (event.type === 'response.output_item.added' && isFunctionCall(event.item)) {
+              const itemId = (event.item as { id?: unknown }).id;
+              if (typeof itemId === 'string') {
+                streaming.set(itemId, event.item.call_id);
+                live.toolStart(event.item.call_id, event.item.name);
+              }
+              continue;
+            }
+            if (event.type === 'response.function_call_arguments.delta') {
+              const callId = streaming.get(event.item_id);
+              if (callId !== undefined) live.toolArgs(callId, event.delta);
               continue;
             }
             if (event.type === 'response.output_item.done' && isFunctionCall(event.item)) {
               calls.push(event.item);
+              if (live.toolOpen(event.item.call_id)) live.toolEnd(event.item.call_id);
+              else {
+                // Never saw it stream (or it arrived whole): preview it now,
+                // still before the gate decides.
+                const parsedWhole = parseArguments(event.item.arguments);
+                if (parsedWhole.ok) live.toolWhole(event.item.call_id, event.item.name, parsedWhole.input);
+              }
               continue;
             }
             // Both terminal-failure shapes. Handled explicitly rather than
@@ -399,6 +431,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
             }
           }
         } catch (error) {
+          live.abandonAll();
           if (myGen !== generation) return;
           emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
           break;
@@ -406,16 +439,18 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
 
         if (myGen !== generation) return;
 
+        // Release the redactor's held tail BEFORE the logged message, never after.
+        live.endMessage();
+
         if (failure !== null) {
+          live.abandonAll();
           emit({ type: 'agent_error', message: scrub(failure, room.getApiKey()) });
           break;
         }
 
-        // Deltas were accumulated above and never emitted individually — only
-        // the completed message is, matching `agent.ts`'s `translate()`
-        // ("streaming text deltas produce NO event"). `emit` carries only
-        // `UnsequencedEvent`, i.e. what the log remembers.
-        if (text !== '') emit({ type: 'assistant_message', messageId: mintId('msg'), text });
+        // Deltas went out on the transient live channel (`live`), never `emit`:
+        // `emit` carries only what the log remembers, i.e. the completed message.
+        if (text !== '') emit({ type: 'assistant_message', messageId, text });
 
         // Echo what the model produced back into the conversation so the next
         // round has it in context. The assistant text is re-sent as a plain
@@ -472,6 +507,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
       }
     } finally {
       controller = null;
+      live.abandonAll();
     }
 
     if (myGen !== generation) return; // interrupted at the very end of the loop
@@ -493,6 +529,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
       // reads `generation`, and that is what actually makes "no further tool
       // calls dispatched, no further events emitted" true.
       generation += 1;
+      live.abandonAll();
       // Then abort the request. Unlike Gemini's client-only signal, aborting
       // here does stop the HTTP request — but the contract on
       // `AgentRuntime.interrupt` is deliberately written to the WEAKEST
@@ -513,6 +550,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
     stop(): void {
       clearWatchdog();
       generation += 1;
+      live.abandonAll();
       controller?.abort();
     },
 

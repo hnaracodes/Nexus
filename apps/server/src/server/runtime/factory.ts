@@ -83,11 +83,13 @@ export function createRuntime(args: {
       return startOpenAiAgent(room, emit, {
         ...deps.openai,
         ...(deps.visibility === undefined ? {} : { visibility: deps.visibility }),
+        ...(deps.live === undefined ? {} : { live: deps.live }),
       });
     case 'google':
       return startGeminiAgent(room, emit, {
         ...deps.google,
         ...(deps.visibility === undefined ? {} : { visibility: deps.visibility }),
+        ...(deps.live === undefined ? {} : { live: deps.live }),
       });
     default: {
       // Exhaustiveness check. If `AgentProvider` (packages/protocol/src/events.ts)
