@@ -56,11 +56,41 @@ for (const [addr, prefix] of [
 BLOCKED_HOSTS.addAddress('::1', 'ipv6');
 BLOCKED_HOSTS.addSubnet('fe80::', 10, 'ipv6'); // link-local
 BLOCKED_HOSTS.addSubnet('fc00::', 7, 'ipv6'); // unique local
-BLOCKED_HOSTS.addSubnet('::ffff:0:0', 96, 'ipv6'); // IPv4-mapped
+// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is NOT a BlockList rule. It was one
+// (`::ffff:0:0/96`), and Node 22's BlockList matched it against every plain
+// IPv4 address, so github.com was a "blocked host" and every public clone
+// failed — on production — while the suite, which only asserted refusals, was
+// green. A mapped address is unwrapped below and judged by the IPv4 rules.
 
-function isBlockedAddress(address: string): boolean {
+/** The IPv4 inside an IPv4-mapped IPv6 address (any spelling), or null. */
+function mappedIPv4(address: string): string | null {
+  let a = address.toLowerCase();
+  const dotted = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
+  if (dotted !== null) {
+    const [p0, p1, p2, p3] = [dotted[2], dotted[3], dotted[4], dotted[5]].map(Number) as [number, number, number, number];
+    a = `${dotted[1]}${((p0 << 8) | p1).toString(16)}:${((p2 << 8) | p3).toString(16)}`;
+  }
+  const halves = a.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] === '' || halves[0] === undefined ? [] : halves[0].split(':');
+  const tail = halves.length === 2 ? (halves[1] === '' ? [] : (halves[1] as string).split(':')) : [];
+  const groups = halves.length === 2 ? [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  if (groups.length !== 8) return null;
+  const n = groups.map((g) => Number.parseInt(g === '' ? '0' : g, 16));
+  if (n.some((x) => !Number.isFinite(x) || x < 0 || x > 0xffff)) return null;
+  if (n.slice(0, 5).some((x) => x !== 0) || n[5] !== 0xffff) return null;
+  const hi = n[6] as number;
+  const lo = n[7] as number;
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+export function isBlockedAddress(address: string): boolean {
   if (isIPv4(address)) return BLOCKED_HOSTS.check(address, 'ipv4');
-  if (isIPv6(address)) return BLOCKED_HOSTS.check(address, 'ipv6');
+  if (isIPv6(address)) {
+    const inner = mappedIPv4(address);
+    if (inner !== null) return BLOCKED_HOSTS.check(inner, 'ipv4');
+    return BLOCKED_HOSTS.check(address, 'ipv6');
+  }
   return false;
 }
 
