@@ -156,6 +156,15 @@ const V3_ONLY_EVENTS: SynCodeEvent[] = [
     ts: '2026-11-18T12:00:04.000Z',
     roomId: 'room_802c12cbc2704971',
   },
+  // A wrong key fixed from inside the room. Never carries the key.
+  {
+    type: 'api_key_replaced',
+    participantId: 'p_9f9d2a056281',
+    displayName: 'smoke',
+    seq: 35,
+    ts: '2026-11-23T12:00:00.000Z',
+    roomId: 'room_802c12cbc2704971',
+  },
 ];
 
 function readFixture(): SynCodeEvent[] {

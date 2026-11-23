@@ -18,6 +18,8 @@ import { fleetSnapshot } from './fleet.js';
 import type { DocRegistry } from './docs.js';
 import { createRuntime } from './runtime/factory.js';
 import type { Room } from './rooms.js';
+import { markKeyRejected, markKeyWorked } from './rooms.js';
+import { isApiKeyRejection } from './errors.js';
 import { readWorkspaceFile } from './workspace.js';
 import type { WorkspaceWatcherHandle } from './watcher.js';
 import { startWorkspaceWatcher } from './watcher.js';
@@ -100,6 +102,16 @@ export interface RoomRuntime {
    * attach can fork its context window.
    */
   attachAgent(agentId: AgentId, deps?: AgentDeps, provider?: AgentProvider): AgentHandle;
+  /**
+   * Re-create every agent so the room's NEW key reaches their subprocess env.
+   * Only the in-room "Replace API key" route may call it, and only after the
+   * key was rejected and never worked (see `canReplaceApiKey`), so no context
+   * window with real history is ever discarded. I1: each old handle is stopped
+   * (its input closed, its events dropped from then on) and removed BEFORE its
+   * replacement is created, so there is never a moment with two live sessions
+   * for one agent id in the map. Logs `api_key_replaced`, never the key (I4).
+   */
+  replaceAgentKey(by: { participantId: string | null; displayName: string | null }): void;
   /**
    * Stored so a future teardown path has something to close. There is no
    * room-teardown mechanism in this codebase today (`runtimes` only grows;
@@ -222,6 +234,8 @@ export function attachRoom(
   const sockets = new Map<WebSocket, string>();
 
   const agents = new Map<AgentId, AgentHandle>();
+  const providers = new Map<AgentId, AgentProvider>();
+  const retireFns = new Map<AgentId, () => void>();
 
   // Phase 11 document bookkeeping. Per room (these are local to this call),
   // never module-level — see the `docs` field's own doc comment above.
@@ -346,10 +360,43 @@ export function attachRoom(
     attachAgent(agentId: AgentId, agentDeps: AgentDeps = {}, provider: AgentProvider = 'anthropic'): AgentHandle {
       const already = agents.get(agentId);
       if (already !== undefined) return already; // I1, per agent.
+      providers.set(agentId, provider);
+      // Set when this handle is replaced (`replaceAgentKey`): the old session
+      // may still emit as its subprocess winds down, and those late events
+      // (a stale auth error, say) must not reach the room.
+      let retired = false;
+      retireFns.set(agentId, () => {
+        retired = true;
+      });
       const handle = createRuntime({
         provider,
         room,
-        emit: (event) => runtime.commitAs(agentId, event),
+        emit: (event) => {
+          if (retired) return;
+          // Key health, from the one place every agent's events pass. A real
+          // model turn means the key works; a provider refusal means it does
+          // not. Neither string is shown to anyone new: the refusal text is
+          // already in the room, we only add a structured marker beside it.
+          let tagged = event;
+          if (event.type === 'assistant_message' && isApiKeyRejection(event.text)) {
+            runtime.commitAs(agentId, event);
+            if (markKeyRejected(room)) {
+              runtime.commitAs(agentId, {
+                type: 'agent_error',
+                code: 'api_key_rejected',
+                message: 'The provider rejected this room’s API key. Anyone in the room can replace it.',
+              });
+            }
+            return;
+          }
+          if (event.type === 'agent_error' && isApiKeyRejection(event.message)) {
+            if (!markKeyRejected(room)) return; // already reported for this key
+            tagged = { ...event, code: 'api_key_rejected' };
+          } else if (event.type === 'assistant_message' || event.type === 'tool_start') {
+            markKeyWorked(room);
+          }
+          runtime.commitAs(agentId, tagged);
+        },
         deps: {
           readEvents: () => sink.read(),
           /**
@@ -434,6 +481,26 @@ export function attachRoom(
         });
       }
       return handle;
+    },
+    replaceAgentKey(by): void {
+      const ids = [...agents.keys()];
+      for (const id of ids) {
+        const old = agents.get(id);
+        retireFns.get(id)?.();
+        agents.delete(id); // out of the map first: no two live handles per id
+        try {
+          old?.stop();
+        } catch {
+          // A session that never started cleanly has nothing to close.
+        }
+      }
+      runtime.commit({
+        type: 'api_key_replaced',
+        participantId: by.participantId,
+        displayName: by.displayName,
+      });
+      for (const id of ids) runtime.attachAgent(id, undefined, providers.get(id) ?? 'anthropic');
+      runtime.broadcastFleet();
     },
     workspaceWatcher: undefined as unknown as WorkspaceWatcherHandle,
     docs,

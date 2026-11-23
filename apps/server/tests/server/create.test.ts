@@ -185,19 +185,9 @@ describe('POST /api/rooms/:id/key (re-entry for a recovered room)', () => {
     const beforeCode = await new Promise<number>((resolve) => before.on('close', resolve));
     expect(beforeCode).toBe(4409);
 
-    // Pre-wire the runtime with a stub agent so this test never touches the
-    // real SDK. attachRoom is idempotent per room id (I1), so the endpoint's
-    // own attachRoom call below just returns this same runtime rather than
-    // starting a second one.
-    attachApiKey(room, KEY);
-    attachRoom(room, undefined, {
-      runQuery: (() => ({
-        async *[Symbol.asyncIterator]() {
-          /* the stub agent never emits */
-        },
-        interrupt: async () => undefined,
-      })) as never,
-    });
+    // The endpoint attaches the key and the runtime itself (with this
+    // server's stub agentDeps), so no pre-wiring: a keyed room is, rightly,
+    // not replaceable through it.
 
     // The room token is required: the id alone is a weaker, URL-visible value
     // and must not be enough to attach a key. See tests/server/audit-fixes.

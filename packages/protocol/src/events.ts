@@ -222,6 +222,25 @@ export interface ToolResult extends EventEnvelope, AgentScoped {
 export interface AgentError extends EventEnvelope, AgentScoped {
   type: 'agent_error';
   message: string;
+  /**
+   * A machine-readable kind, so a client never has to string-match `message`.
+   * `api_key_rejected`: the provider refused the room's API key. Set by the
+   * server, once per key; the room offers "Replace API key" until a later
+   * `api_key_replaced`. Absent on every other error (and on older logs).
+   */
+  code?: 'api_key_rejected';
+}
+
+/**
+ * Someone replaced a room's API key after the provider rejected it. Never
+ * carries the key (I4). The server only allows this while the key has never
+ * completed a turn, so a working room's key cannot be swapped.
+ */
+export interface ApiKeyReplaced extends EventEnvelope {
+  type: 'api_key_replaced';
+  /** Null when the REST caller did not present a verifiable identity. */
+  participantId: string | null;
+  displayName: string | null;
 }
 
 export interface AgentIdle extends EventEnvelope, AgentScoped {
@@ -583,6 +602,7 @@ export type SynCodeEvent =
   | DocSnapshot
   | FileEdited
   | AutoModeChanged
+  | ApiKeyReplaced
   | TerminalOpened
   | TerminalClosed
   | TerminalTyped
@@ -626,6 +646,7 @@ const LOGGED_TYPES = new Set<string>([
   'doc_snapshot',
   'file_edited',
   'auto_mode_changed',
+  'api_key_replaced',
   'terminal_opened',
   'terminal_closed',
   'terminal_typed',

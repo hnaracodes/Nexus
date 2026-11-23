@@ -173,9 +173,57 @@ export function restoreRoom(opts: RestoreRoomOptions): Room {
   return room;
 }
 
+/**
+ * What this room knows about whether its current key works. Reset whenever a
+ * key is set, so "worked" always means "worked since THIS key".
+ *   worked   - an agent turn produced real model output (not an auth error).
+ *   rejected - the provider refused the key (seen once, then latched).
+ */
+interface KeyHealth {
+  worked: boolean;
+  rejected: boolean;
+}
+const keyHealth = new WeakMap<Room, KeyHealth>();
+
+function healthOf(room: Room): KeyHealth {
+  let h = keyHealth.get(room);
+  if (h === undefined) {
+    h = { worked: false, rejected: false };
+    keyHealth.set(room, h);
+  }
+  return h;
+}
+
 /** Supply the key a recovered room could not persist (I4). */
 export function attachApiKey(room: Room, apiKey: string): void {
   apiKeys.set(room, apiKey);
+  keyHealth.set(room, { worked: false, rejected: false });
+}
+
+/** The key produced real model output: it is a working key, never replaceable
+ *  through the in-room route. */
+export function markKeyWorked(room: Room): void {
+  healthOf(room).worked = true;
+}
+
+/** The provider refused the key. Returns true only the FIRST time since the
+ *  key was set, so the caller logs exactly one structured error per key. */
+export function markKeyRejected(room: Room): boolean {
+  const h = healthOf(room);
+  if (h.rejected || h.worked) return false;
+  h.rejected = true;
+  return true;
+}
+
+/**
+ * May a participant swap this room's key? Only when the key is DEMONSTRABLY
+ * bad: the provider rejected it and it has never produced a working turn. A
+ * working room's key is never replaceable this way. (A room with no key at
+ * all is the 4409 recovery path and is handled by the caller.)
+ */
+export function canReplaceApiKey(room: Room): boolean {
+  const h = healthOf(room);
+  return h.rejected && !h.worked;
 }
 
 /** A recovered room has no key until its creator returns. Callers use this to

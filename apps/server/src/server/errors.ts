@@ -5,11 +5,28 @@
 
 const API_KEY_PATTERN = /sk-ant-[A-Za-z0-9_-]+/g;
 
+/**
+ * True when text is the provider telling us the key was refused. Covers the
+ * CLI's own assistant text ("Invalid API key · Fix external API key") and the
+ * SDK's `authentication_failed` marker as well as the HTTP 401 wording.
+ */
+export function isApiKeyRejection(text: string): boolean {
+  // Anchored and short on purpose: model prose that merely mentions a 401 or
+  // an "invalid api key" in someone's code must not read as a refusal.
+  if (text.length > 300) return false;
+  return (
+    /^\s*(invalid[_ ]api[_ ]key|authentication[_ ]failed)\b/i.test(text) ||
+    text.startsWith(API_KEY_REJECTED_MESSAGE_PREFIX)
+  );
+}
+
+const API_KEY_REJECTED_MESSAGE_PREFIX = 'Anthropic rejected this room’s API key';
+
 const KNOWN: { match: RegExp; message: string }[] = [
   {
     match: /\b401\b|unauthorized|invalid[_ ]api[_ ]key|authentication/i,
     message:
-      'Anthropic rejected this room’s API key. The room creator needs to open a new room with a valid Console key (sk-ant-…).',
+      'Anthropic rejected this room’s API key. Replace it with a valid Console key (sk-ant-…) from the room.',
   },
   {
     match: /\b429\b|rate[_ ]limit|too many requests/i,

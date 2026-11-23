@@ -65,6 +65,7 @@ import { consumeRateLimit } from './rate-limit.js';
 import {
   attachApiKey,
   authorize,
+  canReplaceApiKey,
   createRoom,
   getRoom,
   hasApiKey,
@@ -929,8 +930,30 @@ export function createServer(
     const keyCheck = validateApiKeyShape(body?.apiKey);
     if (!keyCheck.ok) return c.json({ error: keyCheck.message }, 400);
 
+    // A room that already has a key may swap it only when that key is
+    // demonstrably bad: the provider rejected it and it never produced a
+    // working turn. Otherwise any participant could silently replace a working
+    // room's key (and spend, or redirect, the room's agent on another account).
+    if (hasApiKey(room) && !canReplaceApiKey(room)) {
+      return c.json({ error: 'This room’s API key is working and cannot be replaced here.' }, 409);
+    }
+    const hadKey = hasApiKey(room);
     attachApiKey(room, keyCheck.apiKey);
-    attachRoom(room); // idempotent — returns the existing runtime if any (I1)
+    const existing = getRuntime(room.id);
+    if (hadKey && existing !== undefined) {
+      // Who did it: the same participant id + resume secret the workflow route
+      // trusts. Unverifiable callers are logged as anonymous, not refused —
+      // the room token already proved they hold the link.
+      const claimedId = c.req.header('X-SynCode-Participant') ?? '';
+      const claimedSecret = c.req.header('X-SynCode-Resume') ?? '';
+      const verified = claimedId !== '' && verifyParticipant(room, claimedId, claimedSecret);
+      existing.replaceAgentKey({
+        participantId: verified ? claimedId : null,
+        displayName: verified ? (room.participants.get(claimedId)?.displayName ?? null) : null,
+      });
+    } else {
+      attachRoom(room, undefined, opts.agentDeps); // idempotent — returns the existing runtime if any (I1)
+    }
     return c.json({ ok: true });
   });
   // --- END phase-3c re-entry slot ---
