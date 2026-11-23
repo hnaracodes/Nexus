@@ -125,7 +125,10 @@ describe('live edit previews on the wire', () => {
     await until(() => bob.frames.some((f) => f.kind === 'edit_preview_end'), 'the end frame');
     expect(bob.frames.find((f) => f.kind === 'edit_preview_end')).toEqual({ kind: 'edit_preview_end', toolUseId: 'toolu_live', reason: 'complete' });
 
-    // The gate knows which tool call it is deciding.
+    // The gate knows which tool call it is deciding. (A turn must be in
+    // progress for the gate to ask the room at all — phase 22.)
+    ada.socket.send(JSON.stringify({ kind: 'prompt', text: 'go ahead' }));
+    await until(() => runtime.sink.read().some((e) => e.type === 'prompt_batch_delivered'), 'the prompt to be delivered');
     type Hook = (input: unknown, id: string, o: { signal: AbortSignal }) => Promise<unknown>;
     const hook = (session.options()['hooks'] as { PreToolUse: { hooks: Hook[] }[] }).PreToolUse[0]!.hooks[0]!;
     void hook({ tool_name: 'Edit', tool_input: EDIT }, 'toolu_live', { signal: new AbortController().signal });

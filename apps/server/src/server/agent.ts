@@ -89,6 +89,10 @@ export interface AgentDeps {
  */
 const DEFAULT_IDLE_TIMEOUT_MS = 150_000;
 
+/** Why a tool call outside any turn is refused (see `turnActive` in startAgent). */
+const OUTSIDE_TURN =
+  'No prompt is in progress in this room, so nothing may run. SynCode refuses tool calls outside a turn.';
+
 /**
  * The reconciliation rule (I2'). The server deliberately does not try to detect
  * whether two prompts conflict — it cannot, without an LLM, and the agent is
@@ -239,6 +243,15 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
   const githubTools = createGithubMcpServer(room, emit, deps.readEvents ?? (() => []));
 
   let watchdog: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Whether a prompt is being worked on: from a batch's delivery to its turn's
+   * result (or a Stop). Every legitimate tool call happens inside a turn. The
+   * bundled CLI also "warms up" its built-in subagents at startup (cli.js sends
+   * each the prompt "Warmup"), and the Explore warmup can call Bash/Glob — which
+   * reached the room as an approval card before anyone had asked for anything
+   * (first real-model run, 2026-11-23). Outside a turn the gate refuses quietly.
+   */
+  let turnActive = false;
 
   function clearWatchdog(): void {
     if (watchdog === null) return;
@@ -284,6 +297,7 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
    * "No response from the agent" error.
    */
   function deliver(batch: Batch): void {
+    turnActive = true;
     armWatchdog();
     emit({
       type: 'prompt_batch_delivered',
@@ -417,6 +431,17 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
                  * through both is checked twice, which is harmless and cheaper
                  * than reasoning about which one applies.
                  */
+                // Outside a turn nothing runs, and the room is not asked:
+                // no card, no log entry (see `turnActive`).
+                if (!turnActive) {
+                  return {
+                    hookSpecificOutput: {
+                      hookEventName: 'PreToolUse',
+                      permissionDecision: 'deny',
+                      permissionDecisionReason: OUTSIDE_TURN,
+                    },
+                  };
+                }
                 const sandboxed = sandboxDenial(toolInput, room.cwd);
                 if (sandboxed !== null) {
                   return {
@@ -457,6 +482,7 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
         // holds exactly as long as the SDK keeps preferring the hook, which is
         // not a property anyone can rely on. Both seams enforce it, for the
         // same reason both route through `decide`.
+        if (!turnActive) return { behavior: 'deny', message: OUTSIDE_TURN };
         const sandboxed = sandboxDenial(input, room.cwd);
         if (sandboxed !== null) {
           return { behavior: 'deny', message: sandboxed };
@@ -527,6 +553,7 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
           // as one batch, and re-arms the watchdog via deliver().
           const next = turns.onIdle(deps.roster?.() ?? null);
           if (next !== null) deliver(next);
+          else turnActive = false;
         }
       }
     } catch (error) {
@@ -545,6 +572,8 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
       // Stop means the edit being typed will not happen: take it off screens now
       // rather than waiting for the SDK's `result`.
       live?.abandonAll();
+      // And nothing new may start until someone prompts again.
+      turnActive = false;
       // Drain BEFORE awaiting: session.interrupt() makes the SDK emit `result`,
       // which yields agent_idle, which would otherwise flush the very buffer we
       // are trying to cancel. Confirmed from sdk.mjs:8341 — interrupt() is a

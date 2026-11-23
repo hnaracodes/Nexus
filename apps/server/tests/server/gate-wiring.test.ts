@@ -33,7 +33,7 @@ function capturedOptions(): Record<string, unknown> {
   __resetRooms();
   const room = createRoom({ apiKey: KEY, cwd: process.cwd(), repoUrl: null });
   let captured: Record<string, unknown> = {};
-  startAgent(room, () => undefined, {
+  const agent = startAgent(room, () => undefined, {
     runQuery: ((args: { options: Record<string, unknown> }) => {
       captured = args.options;
       return {
@@ -46,6 +46,9 @@ function capturedOptions(): Record<string, unknown> {
       };
     }) as never,
   });
+  // Phase 22: the gate only runs tools inside a turn, so start one (as a real
+  // tool call always has), then exercise the gate.
+  agent.submit({ seq: 1, displayName: 'Ada', text: 'go', wasDriver: true });
   return captured;
 }
 

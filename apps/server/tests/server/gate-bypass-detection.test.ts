@@ -35,7 +35,7 @@ function agentWith(messages: unknown[]) {
   let release!: () => void;
   const opened = new Promise<void>((r) => (release = r));
 
-  startAgent(room, (event) => events.push(event), {
+  const agent = startAgent(room, (event) => events.push(event), {
     runQuery: ((args: { options: { hooks?: { PreToolUse: { hooks: Hook[] }[] } } }) => {
       hook = args.options.hooks?.PreToolUse[0]?.hooks[0];
       return {
@@ -52,6 +52,9 @@ function agentWith(messages: unknown[]) {
     }) as never,
   });
 
+  // Phase 22: the gate only runs tools inside a turn, so start one (as a real
+  // tool call always has), then exercise the gate.
+  agent.submit({ seq: 1, displayName: 'Ada', text: 'go', wasDriver: true });
   return { events, hook: () => hook, start: () => release() };
 }
 

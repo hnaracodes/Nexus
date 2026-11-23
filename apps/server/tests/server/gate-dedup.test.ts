@@ -57,6 +57,9 @@ function harness() {
     }) as never,
   });
 
+  // Phase 22: the gate only runs tools inside a turn, so start one (as a real
+  // tool call always has), then exercise the gate.
+  handle.submit({ seq: 1, displayName: 'Ada', text: 'go', wasDriver: true });
   const hook = (options['hooks'] as { PreToolUse: { hooks: Hook[] }[] }).PreToolUse[0]!.hooks[0]!;
   return { events, handle, hook, canUseTool: options['canUseTool'] as CanUse };
 }
