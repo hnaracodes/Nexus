@@ -89,9 +89,10 @@ export function ModelSelector({
   const loggedModel = modelChangedEvents[modelChangedEvents.length - 1]?.model ?? null;
   // The SDK lists its own "default" entry ("Default (recommended)"), which is
   // the same thing as our null sentinel. Fold the two into ONE option, named
-  // by the SDK when it names one, so the picker never shows two defaults.
+  // by one short label ("Default"; the SDK's "Default (recommended)" truncates
+  // in a narrow chat dock), so the picker never shows two defaults.
   const sdkDefault = models.find((model) => isDefaultModel(model));
-  const defaultLabel = sdkDefault?.displayName ?? 'Default';
+  const defaultLabel = 'Default';
   const currentModel = loggedModel !== null && isDefaultModel({ value: loggedModel }) ? null : loggedModel;
   const listedModels = models.filter((model) => !isDefaultModel(model));
 
@@ -118,7 +119,7 @@ export function ModelSelector({
 
   return (
     <div
-      className="flex h-6 min-w-0 shrink items-center gap-1 rounded px-1.5 text-xs text-fg-muted hover:bg-surface-2"
+      className="flex h-6 min-w-[5.5rem] shrink items-center gap-1 rounded px-1.5 text-xs text-fg-muted hover:bg-surface-2"
       title={
         disabled
           ? 'Only the driver can switch the room model while someone is driving'
@@ -131,9 +132,11 @@ export function ModelSelector({
         disabled={disabled}
         value={currentModel ?? DEFAULT_OPTION_VALUE}
         onChange={(event) => handleChange(event.target.value)}
-        className="h-6 min-w-0 max-w-[9rem] truncate rounded border-none bg-transparent text-xs text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:text-fg-muted disabled:opacity-60"
+        className="h-6 min-w-0 max-w-[11rem] truncate rounded border-none bg-transparent text-xs text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:text-fg-muted disabled:opacity-60"
       >
-        <option value={DEFAULT_OPTION_VALUE}>{defaultLabel}</option>
+        <option value={DEFAULT_OPTION_VALUE} title={sdkDefault?.description}>
+          {defaultLabel}
+        </option>
         {unlistedCurrentModel !== null && (
           <option value={unlistedCurrentModel}>{unlistedCurrentModel}</option>
         )}

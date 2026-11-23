@@ -176,7 +176,7 @@ describe('ModelSelector', () => {
       ok: true,
       json: async () => ({
         models: [
-          { value: 'default', displayName: 'Default (recommended)', description: 'Use the default model.' },
+          { value: 'default', displayName: 'Default', description: 'Use the default model.' },
           ...MODELS_PAYLOAD.models,
         ],
       }),
@@ -187,7 +187,7 @@ describe('ModelSelector', () => {
     );
     await waitFor(() => expect(screen.getByRole('option', { name: 'Sonnet 5' })).toBeInTheDocument());
     const labels = screen.getAllByRole('option').map((o) => o.textContent);
-    expect(labels).toEqual(['Default (recommended)', 'Sonnet 5', 'Opus 5']);
+    expect(labels).toEqual(['Default', 'Sonnet 5', 'Opus 5']);
     // Picking it still means "no override": an explicit null on the wire.
     fireEvent.change(screen.getByRole('combobox', { name: 'Room model' }), { target: { value: 'claude-opus-5' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Room model' }), {
@@ -200,16 +200,16 @@ describe('ModelSelector', () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
       json: async () => ({
-        models: [{ value: 'default', displayName: 'Default (recommended)', description: '' }],
+        models: [{ value: 'default', displayName: 'Default', description: '' }],
       }),
     })) as unknown as typeof fetch;
     render(
       <ModelSelector roomId="room_1" token="t" events={[modelChanged('default')]} driverId={null} selfId="p1" onSetModel={vi.fn()} />,
     );
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Default (recommended)' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Default' })).toBeInTheDocument());
     expect(screen.getAllByRole('option')).toHaveLength(1);
     expect((screen.getByRole('combobox', { name: 'Room model' }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe(
-      'Default (recommended)',
+      'Default',
     );
   });
 });

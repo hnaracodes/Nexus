@@ -31,11 +31,11 @@ export function ContextWindowBar({ events }: { events: SynCodeEvent[] }): JSX.El
   if (latest === undefined) {
     return (
       <div
-        className="flex h-6 min-w-0 shrink items-center gap-1 rounded px-1.5 text-xs text-fg-muted"
+        className="flex h-6 min-w-0 shrink-0 items-center gap-1 rounded px-1.5 text-xs text-fg-muted"
         title="No turn has completed yet, so context usage is not known"
       >
         <Gauge size={12} aria-hidden="true" className="shrink-0" />
-        <span className="truncate">Usage unavailable</span>
+        <span className="hidden truncate [@container(min-width:30rem)]:inline">Usage unavailable</span>
       </div>
     );
   }
@@ -48,7 +48,7 @@ export function ContextWindowBar({ events }: { events: SynCodeEvent[] }): JSX.El
 
   return (
     <div
-      className="flex h-6 min-w-0 shrink items-center gap-1 rounded px-1.5 text-xs text-fg-muted"
+      className="flex h-6 min-w-0 shrink-0 items-center gap-1 rounded px-1.5 text-xs text-fg-muted"
       title={`${usedTokens.toLocaleString()} / ${latest.contextWindow.toLocaleString()} tokens (${percent}%)`}
     >
       <Gauge size={12} aria-hidden="true" className="shrink-0" />
@@ -58,14 +58,14 @@ export function ContextWindowBar({ events }: { events: SynCodeEvent[] }): JSX.El
         aria-valuenow={percent}
         aria-valuemin={0}
         aria-valuemax={100}
-        className="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-muted"
+        className="hidden h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-muted [@container(min-width:20rem)]:block"
       >
         <div
           className={`h-full rounded-full transition-[width] duration-150 ease-out ${barColor(ratio)}`}
           style={{ width: `${percent}%` }}
         />
       </div>
-      <span className="text-fg">{`${percent}%`}</span>
+      <span className="shrink-0 text-fg">{`${percent}%`}</span>
       {latest.compactedFromTokens !== null && (
         <span
           className="rounded-full border border-border px-1.5 py-0.5 text-fg-muted"

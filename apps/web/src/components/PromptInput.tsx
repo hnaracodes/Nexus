@@ -90,7 +90,10 @@ export function PromptInput({
         className="max-h-40 min-h-[36px] w-full min-w-0 resize-none bg-transparent px-3 py-2 text-[13px] leading-5 text-fg placeholder:text-fg-muted focus-visible:outline-none disabled:text-fg-muted"
       />
       <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">{toolbar}</div>
+        {/* A size container: chips below read their own room, not the viewport, so the
+            chat panel at its minimum width and at its default width both get
+            chips that make sense. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden [container-type:inline-size]">{toolbar}</div>
         <div className="flex shrink-0 items-center gap-1">
           {actions}
           <button
