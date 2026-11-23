@@ -51,6 +51,23 @@ describe('ContextWindowBar', () => {
     expect(screen.getByText('90%')).toBeInTheDocument();
   });
 
+  it("within one turn's report, shows the main model, not a helper model logged after it", () => {
+    // Seen with a real model (SDK 0.3.x): one result reports Opus (the
+    // conversation) and then Haiku (a small helper call). The chip showed the
+    // helper's ~0% instead of the conversation's real usage.
+    const ts = '2026-11-23T16:51:24.086Z';
+    render(
+      <ContextWindowBar
+        events={[
+          usage({ seq: 10, ts, model: 'claude-opus-5-5', inputTokens: 6, cacheReadInputTokens: 52722, cacheCreationInputTokens: 6489, contextWindow: 100000 }),
+          usage({ seq: 11, ts, model: 'claude-haiku-5-5', inputTokens: 1214, contextWindow: 100000 }),
+        ]}
+      />,
+    );
+    // (6 + 52722 + 6489) / 100000 = 59%
+    expect(screen.getByText('59%')).toBeInTheDocument();
+  });
+
   it('renders a compaction marker when compactedFromTokens is set', () => {
     render(<ContextWindowBar events={[usage({ compactedFromTokens: 42000 })]} />);
     expect(screen.getByText('Compacted')).toBeInTheDocument();

@@ -26,7 +26,20 @@ export function ContextWindowBar({ events }: { events: SynCodeEvent[] }): JSX.El
   const usageEvents = events.filter(
     (event): event is Extract<SynCodeEvent, { type: 'context_usage' }> => event.type === 'context_usage',
   );
-  const latest = usageEvents[usageEvents.length - 1];
+  // One turn's result can report several models (the conversation's, plus a
+  // small helper model the CLI used along the way), logged together with the
+  // same timestamp. The conversation is the one holding the most context, so of
+  // the latest turn's reports take the largest — never just the last line, which
+  // showed a helper model's ~0% (seen with a real model, SDK 0.3.x).
+  const last = usageEvents[usageEvents.length - 1];
+  const promptTokens = (e: Extract<SynCodeEvent, { type: 'context_usage' }>): number =>
+    e.inputTokens + e.cacheReadInputTokens + e.cacheCreationInputTokens;
+  const latest =
+    last === undefined
+      ? undefined
+      : usageEvents
+          .filter((e) => e.ts === last.ts && e.compactedFromTokens === last.compactedFromTokens)
+          .reduce((best, e) => (promptTokens(e) > promptTokens(best) ? e : best), last);
 
   if (latest === undefined) {
     return (
