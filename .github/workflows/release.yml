@@ -137,6 +137,8 @@ jobs:
           # starts a shell with it (see the "Prove the packaged terminal" step).
           - os: macos-latest
             flag: --mac
+            # Phase 22: the Claude Code binary is per-arch; see "Package".
+            claudeCheck: node scripts/check-packaged-claude.mjs apps/desktop/release/mac-arm64/SynCode.app/Contents/Resources --platform darwin --arch arm64 --run && node scripts/check-packaged-claude.mjs apps/desktop/release/mac/SynCode.app/Contents/Resources --platform darwin --arch x64
             # Through the app's own Electron and app.asar, exactly as the app
             # loads it. node-pty rewrites its spawn-helper path from app.asar
             # to app.asar.unpacked, so loading the unpacked copy directly looks
@@ -144,6 +146,7 @@ jobs:
             ptyCheck: ELECTRON_RUN_AS_NODE=1 apps/desktop/release/mac-arm64/SynCode.app/Contents/MacOS/SynCode scripts/check-packaged-pty.mjs apps/desktop/release/mac-arm64/SynCode.app/Contents/Resources/app.asar/node_modules/node-pty
           - os: windows-latest
             flag: --win
+            claudeCheck: node scripts/check-packaged-claude.mjs apps/desktop/release/win-unpacked/resources --platform win32 --arch x64 --run
             ptyCheck: node scripts/check-packaged-pty.mjs apps/desktop/release/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty
           # PINNED, not ubuntu-latest. node-pty has no Linux prebuild, so it is
           # compiled here and links against THIS image's glibc. v0.5.0 built on
@@ -155,6 +158,7 @@ jobs:
           # silently missing Terminal tab.
           - os: ubuntu-24.04
             flag: --linux
+            claudeCheck: node scripts/check-packaged-claude.mjs apps/desktop/release/linux-unpacked/resources --platform linux --arch x64 --run
             ptyCheck: node scripts/check-packaged-pty.mjs apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/node_modules/node-pty --max-glibc 2.35
     runs-on: ${{ matrix.os }}
     steps:
@@ -188,7 +192,31 @@ jobs:
       - name: Package (no publish)
         shell: bash
         working-directory: apps/desktop
-        run: npx electron-builder ${{ matrix.flag }} --publish never
+        run: |
+          if [ "${{ runner.os }}" != "macOS" ]; then
+            npx electron-builder ${{ matrix.flag }} --publish never
+            exit 0
+          fi
+          # macOS builds two archs on one (arm64) runner, but Claude Code is a
+          # native binary per arch and npm installs only the runner's. So each
+          # arch is packaged on its own, with exactly its own binary present:
+          # sharing node_modules would ship the arm64 binary in the x64 app.
+          sdk="$(node -p "require('@anthropic-ai/claude-agent-sdk/package.json').version")"
+          npx electron-builder --mac --arm64 --publish never
+          rm -rf ../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
+          # npm pack + extract rather than `npm install`: it fetches exactly this
+          # one package (ignoring its os/cpu guard) without re-resolving the tree.
+          dest=../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64
+          tarball="$(npm pack "@anthropic-ai/claude-agent-sdk-darwin-x64@$sdk" --silent --pack-destination "$RUNNER_TEMP")"
+          mkdir -p "$dest" && tar -xzf "$RUNNER_TEMP/$tarball" -C "$dest" --strip-components=1
+          npx electron-builder --mac --x64 --publish never
+
+      # Phase 22: the app's agent IS this binary. Proves it is unpacked, the
+      # right format and CPU for each app, alone, and (where the runner can)
+      # that it actually runs. See scripts/check-packaged-claude.mjs.
+      - name: Prove the packaged Claude Code binary
+        shell: bash
+        run: ${{ matrix.claudeCheck }}
 
       # Loads the node-pty that ships INSIDE the packaged app and starts a real
       # shell with it (scripts/check-packaged-pty.mjs). A green package proves

@@ -1,41 +1,54 @@
 import { describe, expect, it } from 'vitest';
-import { agentExecutablePath, electronRunAsNodeEnv } from '../../src/server/agentExecutable.js';
+import { claudeCodeExecutablePath } from '../../src/server/agentExecutable.js';
 
 /**
- * Found live: "Failed to spawn Claude Code process: spawn node ENOENT" on a
- * real desktop install. The Claude Agent SDK spawns the bare string "node"
- * and resolves it through PATH; a Finder-launched app's PATH comes only from
- * `/etc/paths` + `/etc/paths.d/*`, never a shell rc file, so nvm/asdf/volta/
- * fresh-Homebrew installs of Node are invisible to it. `process.execPath` is
- * the fix: the exact binary already running this process, no PATH lookup.
- * `ELECTRON_RUN_AS_NODE` is what makes that path (the Electron binary itself
- * inside the desktop app) behave as plain Node instead of trying to launch a
- * second app instance.
+ * SDK 0.3.x runs Claude Code as a native per-platform binary from an optional
+ * package. In a packaged Electron app that package resolves INSIDE app.asar,
+ * which cannot be executed; electron-builder unpacks it (asarUnpack), so the
+ * path must point at app.asar.unpacked. Elsewhere it is the SDK's own choice.
  */
-describe('agentExecutablePath', () => {
-  it('defaults to this process’s own execPath — no PATH lookup involved', () => {
-    expect(agentExecutablePath()).toBe(process.execPath);
+const resolver = (existing: string[]) => (id: string): string => {
+  const hit = existing.find((p) => p.endsWith(id));
+  if (hit === undefined) throw new Error(`Cannot find module '${id}'`);
+  return hit;
+};
+
+describe('claudeCodeExecutablePath', () => {
+  it('returns the platform package binary as-is outside a packaged app', () => {
+    const p = '/srv/app/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude';
+    expect(claudeCodeExecutablePath({ resolve: resolver([p]), platform: 'linux', arch: 'x64' })).toBe(p);
   });
 
-  it('accepts an injected path, for tests that need a specific value', () => {
-    expect(agentExecutablePath('/custom/node')).toBe('/custom/node');
-  });
-});
-
-describe('electronRunAsNodeEnv', () => {
-  it('is empty on a plain Node process — the real condition on the hosted server and in every test', () => {
-    expect(electronRunAsNodeEnv({ electron: undefined })).toEqual({});
-  });
-
-  it('sets ELECTRON_RUN_AS_NODE when running inside Electron', () => {
-    expect(electronRunAsNodeEnv({ electron: '44.0.0' })).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
-  });
-
-  it('defaults to the real process.versions, matching whichever runtime is actually executing', () => {
-    // In this test suite that is plain Node, so electron is genuinely absent —
-    // asserting on the REAL global rather than a stand-in for it.
-    expect(electronRunAsNodeEnv()).toEqual(
-      process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' },
+  it('rewrites a path inside app.asar to app.asar.unpacked (macOS and Windows separators)', () => {
+    const mac = '/Applications/SynCode.app/Contents/Resources/app.asar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude';
+    expect(claudeCodeExecutablePath({ resolve: resolver([mac]), platform: 'darwin', arch: 'arm64' })).toBe(
+      '/Applications/SynCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
     );
+    const win = 'C:\\Program Files\\SynCode\\resources\\app.asar\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe';
+    expect(
+      claudeCodeExecutablePath({ resolve: (id) => (id.endsWith('claude.exe') ? win : (() => { throw new Error('no'); })()), platform: 'win32', arch: 'x64' }),
+    ).toBe('C:\\Program Files\\SynCode\\resources\\app.asar.unpacked\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe');
+  });
+
+  it('asks for claude.exe on Windows and claude elsewhere', () => {
+    const asked: string[] = [];
+    const record = (id: string): string => {
+      asked.push(id);
+      throw new Error('missing');
+    };
+    claudeCodeExecutablePath({ resolve: record, platform: 'win32', arch: 'x64' });
+    claudeCodeExecutablePath({ resolve: record, platform: 'darwin', arch: 'x64' });
+    expect(asked).toEqual(['@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe', '@anthropic-ai/claude-agent-sdk-darwin-x64/claude']);
+  });
+
+  it('on Linux falls back to the musl package, and returns undefined when nothing is installed', () => {
+    const musl = '/app/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude';
+    expect(claudeCodeExecutablePath({ resolve: resolver([musl]), platform: 'linux', arch: 'x64' })).toBe(musl);
+    expect(claudeCodeExecutablePath({ resolve: resolver([]), platform: 'linux', arch: 'x64' })).toBeUndefined();
+  });
+
+  it('does not rewrite a directory that merely contains "app.asar" in its name', () => {
+    const p = '/home/u/my-app.asar-notes/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude';
+    expect(claudeCodeExecutablePath({ resolve: resolver([p]), platform: 'linux', arch: 'x64' })).toBe(p);
   });
 });

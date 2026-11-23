@@ -251,7 +251,8 @@ describe('running', () => {
     expect(spawned).not.toContain('Helper One');
     const opts = seen['L']?.[0] as { agents?: Record<string, unknown>; permissionMode?: unknown; allowedTools?: unknown };
     expect(Object.keys(opts.agents ?? {})).toEqual(['helper-one']);
-    expect(opts.permissionMode).toBeUndefined();
+    // Phase 22 (SDK 0.3.x): pinned to manual approval, never a gate-skipping mode.
+    expect(opts.permissionMode).toBe('default');
     expect(opts.allowedTools).toBeUndefined();
     expect(seen['A']?.[0]).not.toHaveProperty('agents');
     const nested = rt.sink.read().filter((e) => (e as { parentToolUseId?: string }).parentToolUseId === 'toolu_task');

@@ -47,6 +47,10 @@ afterPack: build/adhoc-sign.cjs
 # rewrites its helper path to `app.asar.unpacked`, so that is where it must be.
 asarUnpack:
   - '**/node_modules/node-pty/**'
+  # Phase 22 (SDK 0.3.x): Claude Code itself is a native binary in a
+  # per-platform optional package. It must run from app.asar.unpacked;
+  # apps/server/src/server/agentExecutable.ts points the SDK there.
+  - '**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
 
 mac:
   category: public.app-category.developer-tools

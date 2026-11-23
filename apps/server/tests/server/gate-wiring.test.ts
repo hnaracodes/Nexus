@@ -70,10 +70,14 @@ describe('the gate is wired into the SDK at both available seams', () => {
     expect(typeof capturedOptions()['canUseTool']).toBe('function');
   });
 
-  it('does not hand the SDK a permissionMode, which would pre-empt the gate', () => {
-    // Setting one here would be SynCode disabling its own gate. 'bypassPermissions'
-    // and 'acceptEdits' both short-circuit the pipeline ahead of canUseTool.
-    expect(capturedOptions()['permissionMode']).toBeUndefined();
+  it('never hands the SDK a permissionMode that would pre-empt the gate', () => {
+    // 'bypassPermissions' and 'acceptEdits' short-circuit the pipeline ahead of
+    // canUseTool, and on SDK 0.3.x so can an omitted mode ('auto'). Only the
+    // explicit manual mode is acceptable.
+    const mode = capturedOptions()['permissionMode'];
+    for (const unsafe of ['bypassPermissions', 'acceptEdits', 'auto', 'dontAsk', 'plan', undefined]) {
+      expect(mode).not.toBe(unsafe);
+    }
   });
 
   it('does not hand the SDK an allowedTools list, for the same reason', () => {
@@ -82,6 +86,12 @@ describe('the gate is wired into the SDK at both available seams', () => {
     // where it is visible to the room and logged, not in an SDK option that
     // silently skips the gate.
     expect(capturedOptions()['allowedTools']).toBeUndefined();
+  });
+
+  it("pins permissionMode to 'default', so no classifier can approve before the room is asked (SDK 0.3.x)", () => {
+    // Omitted, SDK 0.3.x lets Claude Code pick a mode — possibly 'auto', where a
+    // model classifier approves calls before canUseTool is consulted.
+    expect(capturedOptions()['permissionMode']).toBe('default');
   });
 
   it('does not enable settingSources, which would let a cloned repo weaken the gate', () => {
