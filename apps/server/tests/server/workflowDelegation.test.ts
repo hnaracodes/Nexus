@@ -258,6 +258,49 @@ describe('running', () => {
     expect(nested.length).toBeGreaterThan(0);
   });
 
+  it('a helper message that lands after the lead final is not what the next pipeline node receives', async () => {
+    const rt = boot();
+    const nPrompts: string[] = [];
+    const queries: Record<string, unknown> = {
+      L: fakeQuery(
+        () => [
+          assistant('L-final'),
+          assistant('late helper chatter', 'toolu_late'),
+          result(),
+        ],
+        [],
+      ),
+      N: fakeQuery(
+        (p) => {
+          nPrompts.push(p);
+          return [assistant('N-final'), result()];
+        },
+        [],
+      ),
+    };
+    const started = startWorkflowRun({
+      runtime: rt,
+      graph: { nodes: [n('L'), n('H'), n('N')], edges: [{ from: 'L', to: 'H', kind: 'delegates' }, { from: 'L', to: 'N' }] },
+      prompt: 'task',
+      by: BY,
+      deps: (node) => ({ runQuery: queries[node.id] as never }),
+      subagentsFor: (lead, helpers) =>
+        buildSubagents(
+          cfg(lead.configName),
+          helpers.map((h) => ({ displayName: h.displayName, config: cfg(h.configName) })),
+        ),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    for (let i = 0; i < 30 && !started.run.settled; i += 1) {
+      await settle();
+      started.run.poll();
+    }
+    expect(started.run.settled).toBe(true);
+    expect(nPrompts[0]).toContain('L-final');
+    expect(nPrompts[0]).not.toContain('late helper chatter');
+  });
+
   it('refuses an illegal graph and a lead whose helpers cannot build, before spawning anything', () => {
     const rt = boot();
     const before = rt.sink.read().length;
