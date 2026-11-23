@@ -284,9 +284,12 @@ desktop / 5 install**.
 
 ## What is not built, stated plainly
 
-- **Every build is unsigned.** It can be distributed; it cannot be opened
-  without the person on the other end clicking past a Gatekeeper or SmartScreen
-  warning.
+- **Every build is unsigned, so there are no automatic updates yet.** It can
+  be distributed; it cannot be opened without clicking past a Gatekeeper or
+  SmartScreen warning. Signing, notarization and an updater are wired into the
+  release and switch on once certificates exist; until then, download new
+  versions by hand. (When on, the updater asks before downloading and before
+  restarting, and never on Linux, where nothing verifies an update's signature.)
 - **A flaky test can fail a release at random.** `v0.2.1`'s `verify` failed at
   the same commit that had passed minutes earlier, and has not reproduced in 28
   local Linux runs, 20 of them under GitHub's 2-CPU shape. Unresolved. If a
@@ -294,16 +297,19 @@ desktop / 5 install**.
   assuming a real break.
 - **No icon.** Every build ships the stock Electron icon; electron-builder warns
   and continues. A design task, not a packaging bug.
-- **A desktop-hosted room is LAN-only.** There is no tunnel or relay, so someone
-  on another network cannot join a room your app is hosting. Use the web
-  deployment for that.
+- **Sharing a desktop room beyond your network goes through the hosted relay**
+  (Room → Share on the Web…). Without that, a desktop-hosted room is LAN-only.
 - **The agent runs where the room runs.** Joining a hosted room from the desktop
   app does not move the agent onto your machine. That (phase 16b) needs
   agent-host authentication, unforgeable attribution for events a remote process
   emits, and a sandbox that holds on a machine the server does not control.
-- **No live provider run for OpenAI or Gemini.** Both adapters exist, are gated,
-  and are tested against injected fakes. No real call has ever been made.
-  Anthropic is the only provider anyone has watched work.
+- **OpenAI and Gemini are barely exercised.** Both are gated and each needs its
+  own key (set in the Fleet pane; the room's Anthropic key is never sent to
+  them). OpenAI has had one real run, outside a room; Gemini has had none.
+  Anthropic is the only provider anyone has watched work in a room.
+- **Claude Code in the terminal is watched, not governed.** In a desktop room,
+  run `syncode-claude` in a terminal and everyone sees its edits type in and
+  land; you approve them in that terminal, not as a room. Not on Windows yet.
 - **The four-eyes gate has not been driven by two humans recently.** It is
   tested and it was verified live in v1; the multi-agent approval *queue* under
   load has never been watched by a person.
