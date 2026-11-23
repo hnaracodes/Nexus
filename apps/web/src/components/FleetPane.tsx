@@ -37,6 +37,14 @@ export interface FleetPaneProps {
   onStop: (agentId: AgentId) => void;
   /** Optional: adds a per-row control asking the shell to show this agent's conversation. */
   onOpenChat?: (agentId: AgentId) => void;
+  /**
+   * Phase 22: whether the room already holds a key for each non-Anthropic
+   * provider. An OpenAI/Gemini agent runs on ITS provider's key, never the
+   * room's Anthropic key, so the form asks for one when it is missing.
+   */
+  providerKeys?: { openai: boolean; google: boolean };
+  /** Saves a provider key for the room. Resolves to an error message, or null on success. */
+  onSaveProviderKey?: (provider: 'openai' | 'google', apiKey: string) => Promise<string | null>;
 }
 
 // Anthropic is the ratified first provider (CLAUDE.md §4) — the sensible
@@ -48,23 +56,50 @@ const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
   'focus-visible:ring-offset-2 focus-visible:ring-offset-surface';
 
-export function FleetPane({ agents, focusedAgentId, onFocus, onSpawn, onStop, onOpenChat }: FleetPaneProps): JSX.Element {
+export function FleetPane({
+  agents,
+  focusedAgentId,
+  onFocus,
+  onSpawn,
+  onStop,
+  onOpenChat,
+  providerKeys,
+  onSaveProviderKey,
+}: FleetPaneProps): JSX.Element {
   const [spawning, setSpawning] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [provider, setProvider] = useState<AgentProvider>(DEFAULT_PROVIDER);
   const [model, setModel] = useState('');
+  const [providerKey, setProviderKey] = useState('');
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // A key is asked for only when we KNOW the room lacks one for this provider.
+  const needsKey =
+    provider !== 'anthropic' && providerKeys !== undefined && onSaveProviderKey !== undefined && !providerKeys[provider];
 
   function cancelSpawn(): void {
     setSpawning(false);
     setDisplayName('');
     setProvider(DEFAULT_PROVIDER);
     setModel('');
+    setProviderKey('');
+    setKeyError(null);
   }
 
-  function submitSpawn(event: FormEvent): void {
+  async function submitSpawn(event: FormEvent): Promise<void> {
     event.preventDefault();
     const trimmedName = displayName.trim();
     if (trimmedName === '') return; // never spawn a nameless agent — it would be unattributable in the roster
+    if (needsKey && onSaveProviderKey !== undefined) {
+      setSaving(true);
+      const error = await onSaveProviderKey(provider, providerKey.trim());
+      setSaving(false);
+      if (error !== null) {
+        setKeyError(error);
+        return;
+      }
+    }
     onSpawn({ displayName: trimmedName, provider, model: model.trim() === '' ? null : model.trim() });
     cancelSpawn();
   }
@@ -102,7 +137,7 @@ export function FleetPane({ agents, focusedAgentId, onFocus, onSpawn, onStop, on
       </div>
 
       {spawning && (
-        <form onSubmit={submitSpawn} className="flex flex-col gap-2 border-b border-border p-3 text-xs">
+        <form onSubmit={(event) => void submitSpawn(event)} className="flex flex-col gap-2 border-b border-border p-3 text-xs">
           <label className="flex flex-col gap-1">
             <span className="text-fg-muted">Display name</span>
             <input
@@ -126,6 +161,37 @@ export function FleetPane({ agents, focusedAgentId, onFocus, onSpawn, onStop, on
               ))}
             </select>
           </label>
+          {needsKey && (
+            <div className="flex flex-col gap-1">
+              <label className="flex flex-col gap-1">
+                <span className="text-fg-muted">
+                  {provider === 'openai' ? 'OpenAI API key for this room' : 'Gemini (Google) API key for this room'}
+                </span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={providerKey}
+                  onChange={(event) => {
+                    setProviderKey(event.target.value);
+                    setKeyError(null);
+                  }}
+                  required
+                  aria-describedby="provider-key-help"
+                  placeholder={provider === 'openai' ? 'sk-…' : 'AIza…'}
+                  className={`min-h-11 rounded border border-border-strong bg-bg px-2 py-1 text-fg ${FOCUS_RING}`}
+                />
+              </label>
+              <span id="provider-key-help" className="text-fg-muted">
+                Held in memory on the room's server only — never shown to anyone or logged. The room's Anthropic key is
+                never sent to {provider === 'openai' ? 'OpenAI' : 'Google'}.
+              </span>
+              {keyError !== null && (
+                <span role="alert" className="text-danger">
+                  {keyError}
+                </span>
+              )}
+            </div>
+          )}
           <label className="flex flex-col gap-1">
             <span className="text-fg-muted">Model (optional)</span>
             <input
@@ -139,8 +205,8 @@ export function FleetPane({ agents, focusedAgentId, onFocus, onSpawn, onStop, on
             <Button type="button" variant="ghost" size="sm" onClick={cancelSpawn}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm">
-              Spawn
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? 'Saving key…' : 'Spawn'}
             </Button>
           </div>
         </form>

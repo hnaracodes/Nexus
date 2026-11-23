@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ResponseStreamEvent } from 'openai/resources/responses/responses';
-import { createRoom } from '../../src/server/rooms.js';
+import { createRoom, setProviderKey } from '../../src/server/rooms.js';
 import { MemorySink, __resetRuntimes, attachRoom } from '../../src/server/ws.js';
 import type { Decision, PermissionGate } from '../../src/server/permissions.js';
 import type { OpenAiClient, OpenAiRequest } from '../../src/server/runtime/openai.js';
@@ -61,6 +61,8 @@ function attach(cwd?: string): ReturnType<typeof attachRoom> {
     cwd: cwd ?? mkdtempSync(join(tmpdir(), 'nexus-workflow-')),
     repoUrl: null,
   });
+  // Phase 22: these nodes are OpenAI agents, which need the room's OpenAI key.
+  setProviderKey(room, 'openai', 'sk-proj-TESTONLYworkflowKEY0123456789');
   const runtime = attachRoom(room, new MemorySink(), { runQuery: stubQuery });
   attached.push(runtime);
   return runtime;

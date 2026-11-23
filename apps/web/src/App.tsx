@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderTree, GitCompare, Network, Search } from 'lucide-react';
 import { deriveApprovals } from './approvals.js';
 import type { PendingApproval } from './approvals.js';
@@ -539,6 +539,53 @@ function RoomShell({
   // now live in separate regions, so the state that glued them together
   // lives here instead.
   const touchedFiles = useMemo(() => deriveTouchedFiles(view.events), [view.events]);
+  // --- BEGIN phase-22 provider keys ---
+  // Whether this room holds an OpenAI / Gemini key (never the key itself): an
+  // agent of those providers runs on its own provider's key, so the Fleet
+  // panel asks for one when it is missing. Fetched once per room, refreshed
+  // after a save.
+  const [providerKeys, setProviderKeys] = useState<{ openai: boolean; google: boolean }>({ openai: false, google: false });
+  const loadProviderKeys = useCallback(async (): Promise<void> => {
+    try {
+      const response = await fetch(`/api/rooms/${encodeURIComponent(params.roomId)}/provider-keys`, {
+        headers: { 'X-SynCode-Token': params.token },
+      });
+      if (!response.ok) return;
+      const body = (await response.json()) as { openai?: unknown; google?: unknown };
+      setProviderKeys({ openai: body.openai === true, google: body.google === true });
+    } catch {
+      // Offline or an older server: the form simply does not ask.
+    }
+  }, [params.roomId, params.token]);
+  useEffect(() => {
+    void loadProviderKeys();
+  }, [loadProviderKeys]);
+  async function saveProviderKey(provider: 'openai' | 'google', apiKey: string): Promise<string | null> {
+    const identity = readStoredIdentities(params.roomId).find((i) => i.participantId === view.selfId);
+    try {
+      const response = await fetch(`/api/rooms/${encodeURIComponent(params.roomId)}/provider-keys`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-SynCode-Token': params.token,
+          ...(identity === undefined
+            ? {}
+            : { 'X-SynCode-Participant': identity.participantId, 'X-SynCode-Resume': identity.resumeToken }),
+        },
+        body: JSON.stringify({ provider, apiKey }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        return body?.error ?? 'Could not save the key.';
+      }
+      await loadProviderKeys();
+      return null;
+    } catch {
+      return 'Could not reach the room’s server.';
+    }
+  }
+  // --- END phase-22 provider keys ---
+
   // --- BEGIN phase-21 ghosts ---
   // Agent edits as proposals: typing (live), waiting for approval, applying,
   // then a brief landed/denied state. `ghostNow` only ticks while one of those
@@ -1093,6 +1140,8 @@ function RoomShell({
                   onFocusAgent={setFocusedAgentId}
                   onSpawnAgent={(spawnParams) => connection?.send({ kind: 'spawn_agent', ...spawnParams })}
                   onStopAgent={(agentId) => connection?.send({ kind: 'stop_agent', agentId })}
+                  providerKeys={providerKeys}
+                  onSaveProviderKey={saveProviderKey}
                   hasFleet={hasFleet}
                   fleetApprovals={fleetApprovals}
                   singleApprovals={pendingApprovals}

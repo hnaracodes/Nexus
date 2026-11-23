@@ -243,6 +243,22 @@ export interface ApiKeyReplaced extends EventEnvelope {
   displayName: string | null;
 }
 
+/**
+ * Phase 22: someone gave this room a key for ANOTHER provider (OpenAI or
+ * Google) so its agents of that provider can run. Never carries the key (I4).
+ * Logged because a room's keys decide whose account its agents spend: a swap
+ * must be visible to everyone, with who did it.
+ */
+export interface ProviderKeySet extends EventEnvelope {
+  type: 'provider_key_set';
+  provider: 'openai' | 'google';
+  /** True when it replaced a key the room already had for that provider. */
+  replaced: boolean;
+  /** Null when the REST caller did not present a verifiable identity. */
+  participantId: string | null;
+  displayName: string | null;
+}
+
 export interface AgentIdle extends EventEnvelope, AgentScoped {
   type: 'agent_idle';
 }
@@ -603,6 +619,7 @@ export type SynCodeEvent =
   | FileEdited
   | AutoModeChanged
   | ApiKeyReplaced
+  | ProviderKeySet
   | TerminalOpened
   | TerminalClosed
   | TerminalTyped
@@ -647,6 +664,7 @@ const LOGGED_TYPES = new Set<string>([
   'file_edited',
   'auto_mode_changed',
   'api_key_replaced',
+  'provider_key_set',
   'terminal_opened',
   'terminal_closed',
   'terminal_typed',

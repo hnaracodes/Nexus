@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { GithubRepoRef } from '@syncode/protocol/events';
+import type { AgentProvider } from '@syncode/protocol/events';
 
 export interface Participant {
   id: string;
@@ -228,6 +229,32 @@ export function canReplaceApiKey(room: Room): boolean {
 
 /** A recovered room has no key until its creator returns. Callers use this to
  *  refuse work rather than throwing out of `getApiKey`. */
+/**
+ * Keys for the OTHER providers (phase 22). The room's own key (`apiKeys`
+ * above) is the Anthropic Console key; an OpenAI or Gemini agent needs its own
+ * provider's key, added to the room separately. Before this, those adapters
+ * built their clients from `getApiKey()` and so sent the room's ANTHROPIC key
+ * to OpenAI/Google. Same rules as the room key: in memory only, never logged,
+ * never persisted, never sent to a client (I4).
+ */
+export type ExtraProvider = 'openai' | 'google';
+const providerKeys = new WeakMap<Room, Map<ExtraProvider, string>>();
+
+export function setProviderKey(room: Room, provider: ExtraProvider, apiKey: string): void {
+  let keys = providerKeys.get(room);
+  if (keys === undefined) {
+    keys = new Map();
+    providerKeys.set(room, keys);
+  }
+  keys.set(provider, apiKey);
+}
+
+/** The key a provider's agent may use in this room, or null. Never another provider's. */
+export function getProviderKey(room: Room, provider: AgentProvider): string | null {
+  if (provider === 'anthropic') return apiKeys.get(room) ?? null;
+  return providerKeys.get(room)?.get(provider) ?? null;
+}
+
 export function hasApiKey(room: Room): boolean {
   return apiKeys.has(room);
 }

@@ -70,6 +70,9 @@ export interface AuxBarProps {
   onFocusAgent: (agentId: AgentId) => void;
   onSpawnAgent: (params: { displayName: string; provider: AgentProvider; model: string | null }) => void;
   onStopAgent: (agentId: AgentId) => void;
+  /** Phase 22: per-provider key presence, and saving one (see FleetPane). */
+  providerKeys?: { openai: boolean; google: boolean };
+  onSaveProviderKey?: (provider: 'openai' | 'google', apiKey: string) => Promise<string | null>;
 
   // Approvals — `hasFleet` selects which of the two existing approval
   // renderers applies (`ApprovalQueue` groups by agent; a solo room never
@@ -170,6 +173,8 @@ export function AuxBar(props: AuxBarProps): JSX.Element {
               onFocus={props.onFocusAgent}
               onSpawn={props.onSpawnAgent}
               onStop={props.onStopAgent}
+              {...(props.providerKeys === undefined ? {} : { providerKeys: props.providerKeys })}
+              {...(props.onSaveProviderKey === undefined ? {} : { onSaveProviderKey: props.onSaveProviderKey })}
             />
           )}
 

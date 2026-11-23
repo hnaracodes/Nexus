@@ -43,6 +43,7 @@ import type {
 } from '@google/genai';
 import type { SynCodeEvent, UnsequencedEvent } from '@syncode/protocol/events';
 import type { Room } from '../rooms.js';
+import { getProviderKey } from '../rooms.js';
 import type { PermissionGate, RequestVisibility } from '../permissions.js';
 import { createPermissionGate } from '../permissions.js';
 import { createTurnGate } from '../turnGate.js';
@@ -200,8 +201,31 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What a Gemini agent says when its room has no Gemini key (phase 22). */
+export const MISSING_GEMINI_KEY =
+  'This room has no Gemini (Google) API key, so its Gemini agent cannot run. Add one in the Fleet panel; the room\'s Anthropic key is never sent to Google.';
+
+/**
+ * Built lazily from the room's GOOGLE key and nothing else, read at each call
+ * (see openai.ts's defaultClient for why). It used to be `room.getApiKey()` —
+ * the room's Anthropic key — which sent that key to Google.
+ */
 function defaultClient(room: Room): GeminiClient {
-  return { models: new GoogleGenAI({ apiKey: room.getApiKey() }).models };
+  let built: { key: string; models: GeminiClient['models'] } | null = null;
+  const real = (): GeminiClient['models'] => {
+    const key = getProviderKey(room, 'google');
+    if (key === null) throw new Error(MISSING_GEMINI_KEY);
+    if (built === null || built.key !== key) built = { key, models: new GoogleGenAI({ apiKey: key }).models };
+    return built.models;
+  };
+  return {
+    models: new Proxy({} as GeminiClient['models'], {
+      get: (_target, prop) => {
+        const value = (real() as unknown as Record<string | symbol, unknown>)[prop];
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(real()) : value;
+      },
+    }),
+  };
 }
 
 function toFunctionDeclaration(tool: SynCodeTool): FunctionDeclaration {
@@ -220,6 +244,12 @@ function toFunctionDeclaration(tool: SynCodeTool): FunctionDeclaration {
 }
 
 export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}): AgentRuntime {
+  /** Every key this room holds, scrubbed from anything shown or logged (I4). */
+  const scrubKeys = (text: string): string =>
+    [getProviderKey(room, 'google'), getProviderKey(room, 'anthropic')].reduce<string>(
+      (acc, key) => (key === null ? acc : scrub(acc, key)),
+      text,
+    );
   const client = deps.client ?? defaultClient(room);
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const readEvents = deps.readEvents ?? ((): SynCodeEvent[] => []);
@@ -352,7 +382,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
           });
         } catch (error) {
           if (myGen !== generation) return; // our own interrupt/stop caused this
-          emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
+          emit({ type: 'agent_error', message: scrubKeys(describeError(error)) });
           break;
         }
 
@@ -385,7 +415,7 @@ export function startGeminiAgent(room: Room, emit: EmitFn, deps: GeminiDeps = {}
         } catch (error) {
           live.abandonAll();
           if (myGen !== generation) return;
-          emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
+          emit({ type: 'agent_error', message: scrubKeys(describeError(error)) });
           break;
         }
 

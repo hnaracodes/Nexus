@@ -19,6 +19,8 @@ import type { AgentId, AgentProvider, SynCodeEvent, UnsequencedEvent } from '@sy
 import { agentIdOf } from '@syncode/protocol/events';
 import type { AgentStatus, FleetEntry } from '@syncode/protocol/wire';
 import { projectAgents } from '../log/replay.js';
+import { getProviderKey } from './rooms.js';
+import type { Room } from './rooms.js';
 import type { AgentDeps, AgentHandle, Interrupter } from './agent.js';
 import type { Roster } from './turnGate.js';
 
@@ -29,6 +31,8 @@ import type { Roster } from './turnGate.js';
  * assignable here with zero glue code.
  */
 export interface FleetRuntime {
+  /** The room, for its per-provider keys (phase 22). */
+  readonly room: Room;
   readonly agents: ReadonlyMap<AgentId, AgentHandle>;
   getAgent(agentId?: AgentId): AgentHandle | undefined;
   attachAgent(agentId: AgentId, deps?: AgentDeps, provider?: AgentProvider): AgentHandle;
@@ -160,6 +164,16 @@ export interface SpawnAgentArgs {
 export type SpawnAgentResult = { ok: true; agentId: AgentId } | { ok: false; reason: string };
 
 export function spawnAgent(args: SpawnAgentArgs): SpawnAgentResult {
+  // Phase 22: an agent runs on ITS provider's key, never the room's Anthropic
+  // key. Refuse up front with something a person can act on, rather than spawn
+  // an agent whose every turn fails.
+  if (args.provider !== 'anthropic' && getProviderKey(args.runtime.room, args.provider) === null) {
+    const name = args.provider === 'openai' ? 'OpenAI' : 'Gemini (Google)';
+    return {
+      ok: false,
+      reason: `Add a ${name} API key for this room first (Fleet panel). The room's Anthropic key is never sent to another provider.`,
+    };
+  }
   // Conditionally spread rather than `{ totalMemBytes: args.totalMemBytes }`:
   // with `exactOptionalPropertyTypes` (tsconfig.json), an optional field typed
   // `number` may not be explicitly set to `undefined`, which a bare object

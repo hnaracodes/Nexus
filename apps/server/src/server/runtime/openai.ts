@@ -7,6 +7,7 @@ import type {
 } from 'openai/resources/responses/responses';
 import type { SynCodeEvent } from '@syncode/protocol/events';
 import type { Room } from '../rooms.js';
+import { getProviderKey } from '../rooms.js';
 import { createPermissionGate } from '../permissions.js';
 import type { PermissionGate, RequestVisibility } from '../permissions.js';
 import { createTurnGate } from '../turnGate.js';
@@ -177,10 +178,41 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What an OpenAI agent says when its room has no OpenAI key (phase 22). */
+export const MISSING_OPENAI_KEY =
+  'This room has no OpenAI API key, so its OpenAI agent cannot run. Add one in the Fleet panel; the room\'s Anthropic key is never sent to OpenAI.';
+
+/**
+ * The room's client, built lazily from the room's OPENAI key and nothing else.
+ * Read at each call, so a key added after the agent was spawned takes effect;
+ * absent, every call fails with `MISSING_OPENAI_KEY` (which the turn loop
+ * reports as an agent_error). It used to be `room.getApiKey()` — the room's
+ * Anthropic key — which sent that key to OpenAI.
+ */
 function defaultClient(room: Room): OpenAiClient {
+  let built: { key: string; client: OpenAiClient } | null = null;
+  const real = (): OpenAiClient => {
+    const key = getProviderKey(room, 'openai');
+    if (key === null) throw new Error(MISSING_OPENAI_KEY);
+    if (built === null || built.key !== key) built = { key, client: buildClient(key) };
+    return built.client;
+  };
+  return {
+    responses: { create: (body, options) => real().responses.create(body, options) },
+    models: {
+      list: () => {
+        const list = real().models?.list;
+        if (list === undefined) throw new Error('This OpenAI client cannot list models.');
+        return list();
+      },
+    },
+  };
+}
+
+function buildClient(apiKey: string): OpenAiClient {
   // The key is read HERE and nowhere else, and never stored on anything this
   // module serializes, logs or emits (I4).
-  const client = new OpenAI({ apiKey: room.getApiKey() });
+  const client = new OpenAI({ apiKey });
 
   /**
    * The one cast in this file, and it is worth stating exactly what it does and
@@ -253,6 +285,12 @@ function parseArguments(raw: string): { ok: true; input: unknown } | { ok: false
 }
 
 export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}): AgentRuntime {
+  /** Every key this room holds, scrubbed from anything shown or logged (I4). */
+  const scrubKeys = (text: string): string =>
+    [getProviderKey(room, 'openai'), getProviderKey(room, 'anthropic')].reduce<string>(
+      (acc, key) => (key === null ? acc : scrub(acc, key)),
+      text,
+    );
   const client = deps.client ?? defaultClient(room);
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const readEvents = deps.readEvents ?? ((): SynCodeEvent[] => []);
@@ -371,7 +409,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
           );
         } catch (error) {
           if (myGen !== generation) return; // our own interrupt/stop caused this
-          emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
+          emit({ type: 'agent_error', message: scrubKeys(describeError(error)) });
           break;
         }
 
@@ -433,7 +471,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
         } catch (error) {
           live.abandonAll();
           if (myGen !== generation) return;
-          emit({ type: 'agent_error', message: scrub(describeError(error), room.getApiKey()) });
+          emit({ type: 'agent_error', message: scrubKeys(describeError(error)) });
           break;
         }
 
@@ -444,7 +482,7 @@ export function startOpenAiAgent(room: Room, emit: EmitFn, deps: OpenAiDeps = {}
 
         if (failure !== null) {
           live.abandonAll();
-          emit({ type: 'agent_error', message: scrub(failure, room.getApiKey()) });
+          emit({ type: 'agent_error', message: scrubKeys(failure) });
           break;
         }
 

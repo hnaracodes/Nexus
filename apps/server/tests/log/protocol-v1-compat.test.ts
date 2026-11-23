@@ -165,6 +165,17 @@ const V3_ONLY_EVENTS: SynCodeEvent[] = [
     ts: '2026-11-23T12:00:00.000Z',
     roomId: 'room_802c12cbc2704971',
   },
+  // Another provider's key given to the room. Never carries the key.
+  {
+    type: 'provider_key_set',
+    provider: 'openai',
+    replaced: false,
+    participantId: 'p_9f9d2a056281',
+    displayName: 'smoke',
+    seq: 36,
+    ts: '2026-11-23T12:00:01.000Z',
+    roomId: 'room_802c12cbc2704971',
+  },
 ];
 
 function readFixture(): SynCodeEvent[] {

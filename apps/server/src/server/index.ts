@@ -64,6 +64,8 @@ import {
 import { consumeRateLimit } from './rate-limit.js';
 import {
   attachApiKey,
+  getProviderKey,
+  setProviderKey,
   authorize,
   canReplaceApiKey,
   createRoom,
@@ -910,6 +912,64 @@ export function createServer(
 
   // --- BEGIN phase-3c re-entry slot: add POST /api/rooms/:id/key here, so a
   // room recovered without its key (I4) can be re-opened by its creator. ---
+  // --- BEGIN phase-22 provider keys ---
+  /**
+   * A room's keys for the OTHER providers (OpenAI, Google), so its agents of
+   * those providers run on their own provider's account — never on the room's
+   * Anthropic key (which those adapters used to send to OpenAI/Google).
+   * Token-guarded like every room route; the key is never echoed, never logged,
+   * never persisted (I4). Setting one is logged (provider + who, no key) because
+   * a room's keys decide whose account its agents spend.
+   */
+  const PROVIDER_KEY_SHAPE: Record<'openai' | 'google', RegExp> = {
+    openai: /^sk-(?!ant-)[A-Za-z0-9_-]{20,200}$/,
+    google: /^AIza[0-9A-Za-z_-]{20,100}$/,
+  };
+  app.get('/api/rooms/:id/provider-keys', (c) => {
+    const room = getRoom(c.req.param('id'));
+    if (room === undefined) return c.json({ error: 'No such room.' }, 404);
+    const token = roomTokenHeader(c);
+    if (token === undefined || authorize(room.id, token) === undefined) {
+      return c.json({ error: 'Invalid room token.' }, 401);
+    }
+    return c.json({ openai: getProviderKey(room, 'openai') !== null, google: getProviderKey(room, 'google') !== null });
+  });
+  app.post('/api/rooms/:id/provider-keys', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+    const room = getRoom(c.req.param('id'));
+    if (room === undefined) return c.json({ error: 'No such room.' }, 404);
+    const token = roomTokenHeader(c);
+    if (token === undefined || authorize(room.id, token) === undefined) {
+      return c.json({ error: 'Invalid room token.' }, 401);
+    }
+    const body = (await c.req.json().catch(() => null)) as { provider?: unknown; apiKey?: unknown } | null;
+    const provider = body?.provider;
+    if (provider !== 'openai' && provider !== 'google') {
+      return c.json({ error: 'provider must be "openai" or "google".' }, 400);
+    }
+    const apiKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+    if (!PROVIDER_KEY_SHAPE[provider].test(apiKey)) {
+      // Never echo what was sent: it may be a real credential.
+      return c.json(
+        { error: provider === 'openai' ? 'That is not an OpenAI API key (they begin with "sk-").' : 'That is not a Google AI API key (they begin with "AIza").' },
+        400,
+      );
+    }
+    const replaced = getProviderKey(room, provider) !== null;
+    setProviderKey(room, provider, apiKey);
+    const claimedId = c.req.header('X-SynCode-Participant') ?? '';
+    const claimedSecret = c.req.header('X-SynCode-Resume') ?? '';
+    const verified = claimedId !== '' && verifyParticipant(room, claimedId, claimedSecret);
+    (getRuntime(room.id) ?? attachRoom(room, undefined, opts.agentDeps))?.commit({
+      type: 'provider_key_set',
+      provider,
+      replaced,
+      participantId: verified ? claimedId : null,
+      displayName: verified ? (room.participants.get(claimedId)?.displayName ?? null) : null,
+    });
+    return c.json({ ok: true, provider });
+  });
+  // --- END phase-22 provider keys ---
+
   app.post('/api/rooms/:id/key', async (c) => {
     const room = getRoom(c.req.param('id'));
     if (room === undefined) return c.json({ error: 'No such room.' }, 404);
