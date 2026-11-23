@@ -19,6 +19,7 @@
 
 import { createHash, createSign, randomBytes, randomUUID } from 'node:crypto';
 import type { GithubRepoRef } from '@syncode/protocol/events';
+import { takeSecretFiles } from './secrets.js';
 
 const GITHUB_API = 'https://api.github.com';
 const GITHUB_WEB = 'https://github.com';
@@ -82,8 +83,13 @@ export interface VerifiedInstallation {
  */
 function loadConfigAndScrubEnv(): GithubAppConfig | null {
   const clientId = process.env['GITHUB_APP_CLIENT_ID'];
-  const clientSecret = process.env['GITHUB_APP_CLIENT_SECRET'];
-  const privateKeyB64 = process.env['GITHUB_APP_PRIVATE_KEY_B64'];
+  // In the container the secrets arrive as files (scripts/docker-entrypoint.sh)
+  // so they were never in this process's /proc environ; the env var is the
+  // fallback for local dev and tests.
+  const files = takeSecretFiles();
+  const clientSecret = files['GITHUB_APP_CLIENT_SECRET'] ?? process.env['GITHUB_APP_CLIENT_SECRET'];
+  const privateKeyB64 =
+    files['GITHUB_APP_PRIVATE_KEY_B64'] ?? process.env['GITHUB_APP_PRIVATE_KEY_B64'];
 
   // Unconditional, and before the completeness check below: a half-configured
   // deployment must still not leave a private key where the agent can read it.
