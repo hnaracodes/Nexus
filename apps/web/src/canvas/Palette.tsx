@@ -60,14 +60,14 @@ export function Palette({ configs, onAdd, variant }: PaletteProps): JSX.Element 
   if (variant === 'menu') {
     return (
       <details className="border-b border-border bg-surface px-2 py-1 text-xs">
-        <summary className="cursor-pointer select-none py-1 text-fg-muted">+ Add agent to canvas</summary>
+        <summary className="cursor-pointer select-none py-1 text-fg-muted">+ Add an agent node to the canvas (nothing runs)</summary>
         <div className="pb-2">{list}</div>
       </details>
     );
   }
   return (
     <aside aria-label="Palette" className="flex w-48 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border bg-surface p-2">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">Add to canvas</h3>
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">Add to canvas (draws a node)</h3>
       {list}
       <p className="text-[11px] text-fg-muted">Click or drag. Adding only draws an agent; nothing runs until you Run.</p>
     </aside>

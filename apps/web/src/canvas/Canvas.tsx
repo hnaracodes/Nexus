@@ -470,7 +470,7 @@ export function Canvas({
               title={hint}
               onClick={() => onConnectKindChange(kind)}
               className={`px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-                connectKind === kind ? 'bg-accent text-accent-fg' : 'text-fg-muted hover:bg-muted hover:text-fg'
+                connectKind === kind ? 'bg-muted text-fg ring-1 ring-inset ring-accent' : 'text-fg-muted hover:bg-muted hover:text-fg'
               }`}
             >
               {label}

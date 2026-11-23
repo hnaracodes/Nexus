@@ -398,9 +398,9 @@ export function AgentsView({
         </div>
       )}
       {!wide && <Palette variant="menu" configs={library.configs} onAdd={(p) => void addAgent(p)} />}
-      <div className={`flex min-h-0 flex-1 ${wide ? 'flex-row' : 'flex-col'}`}>
+      <div className={`flex min-h-0 flex-1 ${mode === 'narrow' ? 'flex-col' : 'flex-row'}`}>
         {wide && <Palette variant="sidebar" configs={library.configs} onAdd={(p) => void addAgent(p)} />}
-        <div className="relative min-h-[240px] min-w-0 flex-1">
+        <div className="relative min-h-[300px] min-w-0 flex-1">
           <Canvas
             graph={graph}
             selectedNodeId={selection?.kind === 'node' ? selection.id : null}
@@ -424,7 +424,7 @@ export function AgentsView({
         <aside
           aria-label="Inspector"
           className={`shrink-0 overflow-y-auto border-border bg-surface p-3 ${
-            wide ? 'w-72 border-l' : 'max-h-[40%] border-t'
+            wide ? 'w-72 border-l' : mode === 'medium' ? 'w-64 border-l' : 'max-h-[40%] border-t'
           }`}
         >
           {inspector}

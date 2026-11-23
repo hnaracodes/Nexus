@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Plus, Square } from 'lucide-react';
+import { MessageSquare, Play, Square } from 'lucide-react';
 import type { AgentId, AgentProvider } from '@syncode/protocol/events';
 import type { FleetEntry } from '@syncode/protocol/wire';
 import type { RoomApi, SavedConfig } from './api.js';
@@ -183,8 +183,8 @@ export function FleetStrip({
           })}
         </ul>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1" role="group" aria-label="New agent">
-          <span className="text-xs text-fg-muted">New agent</span>
+        <div className="flex shrink-0 flex-wrap items-center gap-1" role="group" aria-label="Start a live agent now">
+          <span className="text-xs font-medium text-fg" title="These start a real agent right now, separate from the workflow canvas below">Start a live agent now</span>
           {PRESETS.map((preset) => (
             <button
               key={preset.key}
@@ -195,7 +195,7 @@ export function FleetStrip({
               onClick={() => void spawnPreset(preset)}
               className={`${SMALL_BTN} border-border-strong bg-surface-2 text-fg hover:bg-muted disabled:opacity-50`}
             >
-              <Plus size={12} aria-hidden="true" />
+              <Play size={11} aria-hidden="true" />
               {preset.name}
             </button>
           ))}

@@ -14,14 +14,15 @@ export function EmptyState({ onAdd }: { onAdd: (payload: string) => void }): JSX
             key={p.key}
             type="button"
             title={p.description}
+            aria-label={`Add ${p.name}`}
             onClick={() => onAdd(presetPayload(p.key))}
             className="rounded-md border border-border-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-fg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            Add {p.name}
+            + {p.name} node
           </button>
         ))}
       </div>
-      <p className="mt-3 text-xs text-fg-muted">Or start a single agent now with the New agent buttons above.</p>
+      <p className="mt-3 text-xs text-fg-muted">These only draw a node; nothing runs until you press Run. To start one live agent right now, use the Start a live agent now buttons above.</p>
     </div>
   );
 }
