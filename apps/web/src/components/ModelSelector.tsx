@@ -24,6 +24,11 @@ interface ModelOption {
   description: string;
 }
 
+/** The SDK's own name for "whatever the account default is". */
+function isDefaultModel(model: { value: string }): boolean {
+  return model.value === 'default';
+}
+
 /**
  * Lets a participant switch the room's model without restarting the agent
  * (I1 — one room, one `query()` for its lifetime; `setModel` mutates the
@@ -81,7 +86,14 @@ export function ModelSelector({
   const modelChangedEvents = events.filter(
     (event): event is Extract<SynCodeEvent, { type: 'model_changed' }> => event.type === 'model_changed',
   );
-  const currentModel = modelChangedEvents[modelChangedEvents.length - 1]?.model ?? null;
+  const loggedModel = modelChangedEvents[modelChangedEvents.length - 1]?.model ?? null;
+  // The SDK lists its own "default" entry ("Default (recommended)"), which is
+  // the same thing as our null sentinel. Fold the two into ONE option, named
+  // by the SDK when it names one, so the picker never shows two defaults.
+  const sdkDefault = models.find((model) => isDefaultModel(model));
+  const defaultLabel = sdkDefault?.displayName ?? 'Default';
+  const currentModel = loggedModel !== null && isDefaultModel({ value: loggedModel }) ? null : loggedModel;
+  const listedModels = models.filter((model) => !isDefaultModel(model));
 
   // Anyone may drive the room when the floor is open (I2' — see App.tsx:110-115
   // for prompts). ModelSelector is the one deliberate exception: switching the
@@ -100,7 +112,7 @@ export function ModelSelector({
   // can be retired between fetch and event. Render it as its own option so
   // the <select>'s value always matches a rendered option; a mismatch would
   // otherwise render as no visible selection at all.
-  const knownValues = new Set(models.map((model) => model.value));
+  const knownValues = new Set(listedModels.map((model) => model.value));
   const unlistedCurrentModel =
     currentModel !== null && !knownValues.has(currentModel) ? currentModel : null;
 
@@ -121,11 +133,11 @@ export function ModelSelector({
         onChange={(event) => handleChange(event.target.value)}
         className="h-6 min-w-0 max-w-[9rem] truncate rounded border-none bg-transparent text-xs text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:text-fg-muted disabled:opacity-60"
       >
-        <option value={DEFAULT_OPTION_VALUE}>Default</option>
+        <option value={DEFAULT_OPTION_VALUE}>{defaultLabel}</option>
         {unlistedCurrentModel !== null && (
           <option value={unlistedCurrentModel}>{unlistedCurrentModel}</option>
         )}
-        {models.map((model) => (
+        {listedModels.map((model) => (
           <option key={model.value} value={model.value} title={model.description}>
             {model.displayName}
           </option>

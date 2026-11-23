@@ -126,6 +126,30 @@ describe('ReKeyDialog', () => {
     expect(JSON.parse(init.body as string)).toEqual({ apiKey: 'sk-ant-abc' });
   });
 
+  it('in replace mode says so and names the caller in headers, never in the URL or body', async () => {
+    const onSubmitted = vi.fn();
+    render(
+      <ReKeyDialog
+        roomId="room_1"
+        token="tok_secret"
+        replacing
+        participant={{ participantId: 'p_abc', resumeToken: 'resume_secret' }}
+        onSubmitted={onSubmitted}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: 'Replace API key' })).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/sk-ant/i), { target: { value: 'sk-ant-new' } });
+    fireEvent.click(screen.getByRole('button', { name: /save key/i }));
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalled());
+    const [url, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(headers['X-SynCode-Participant']).toBe('p_abc');
+    expect(headers['X-SynCode-Resume']).toBe('resume_secret');
+    expect(url).not.toContain('resume_secret');
+    expect(init.body as string).not.toContain('resume_secret');
+  });
+
   it('never renders the submitted key as visible text anywhere in the DOM', () => {
     render(<ReKeyDialog roomId="room_1" token="tok_secret" onSubmitted={vi.fn()} onCancel={vi.fn()} />);
     const input = screen.getByPlaceholderText(/sk-ant/i);

@@ -111,11 +111,17 @@ export function Notice({ severity, message, action, onDismiss }: NoticeProps): J
 export function ReKeyDialog({
   roomId,
   token,
+  replacing = false,
+  participant,
   onSubmitted,
   onCancel,
 }: {
   roomId: string;
   token: string;
+  /** True when the room HAS a key the provider rejected (vs. one lost in a restart). */
+  replacing?: boolean;
+  /** Lets the server log WHO replaced the key. Headers only, never a URL. */
+  participant?: { participantId: string; resumeToken: string } | null;
   onSubmitted: () => void;
   onCancel: () => void;
 }): JSX.Element {
@@ -180,7 +186,13 @@ export function ReKeyDialog({
     try {
       const response = await fetch(`/api/rooms/${roomId}/key`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'X-SynCode-Token': token },
+        headers: {
+          'content-type': 'application/json',
+          'X-SynCode-Token': token,
+          ...(participant
+            ? { 'X-SynCode-Participant': participant.participantId, 'X-SynCode-Resume': participant.resumeToken }
+            : {}),
+        },
         body: JSON.stringify({ apiKey }),
       });
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -214,11 +226,12 @@ export function ReKeyDialog({
         className="flex w-full max-w-sm flex-col gap-4 rounded-xl border border-border bg-surface p-6 shadow-[0_8px_24px_rgb(0,0,0,0.4)]"
       >
         <h2 id={titleId} className="text-base font-semibold text-fg">
-          Re-enter API key
+          {replacing ? 'Replace API key' : 'Re-enter API key'}
         </h2>
         <p className="text-xs text-fg-muted">
-          The room lost its API key when the server restarted. Re-enter it to continue — it stays
-          on the server and is never written to the event log.
+          {replacing
+            ? 'The provider rejected this room’s API key. Enter a valid one to continue — it stays on the server and is never written to the event log.'
+            : 'The room lost its API key when the server restarted. Re-enter it to continue — it stays on the server and is never written to the event log.'}
         </p>
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-fg">Anthropic Console API key</span>

@@ -170,4 +170,46 @@ describe('ModelSelector', () => {
     );
     expect(screen.getByLabelText('Room model')).not.toBeDisabled();
   });
+
+  it('shows exactly one default option when the SDK also lists its own "default" model', async () => {
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        models: [
+          { value: 'default', displayName: 'Default (recommended)', description: 'Use the default model.' },
+          ...MODELS_PAYLOAD.models,
+        ],
+      }),
+    })) as unknown as typeof fetch;
+    const onSetModel = vi.fn();
+    render(
+      <ModelSelector roomId="room_1" token="t" events={[]} driverId={null} selfId="p1" onSetModel={onSetModel} />,
+    );
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Sonnet 5' })).toBeInTheDocument());
+    const labels = screen.getAllByRole('option').map((o) => o.textContent);
+    expect(labels).toEqual(['Default (recommended)', 'Sonnet 5', 'Opus 5']);
+    // Picking it still means "no override": an explicit null on the wire.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Room model' }), { target: { value: 'claude-opus-5' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Room model' }), {
+      target: { value: screen.getAllByRole('option')[0]!.getAttribute('value')! },
+    });
+    expect(onSetModel).toHaveBeenLastCalledWith(null);
+  });
+
+  it('treats a logged model of "default" as the one default entry', async () => {
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        models: [{ value: 'default', displayName: 'Default (recommended)', description: '' }],
+      }),
+    })) as unknown as typeof fetch;
+    render(
+      <ModelSelector roomId="room_1" token="t" events={[modelChanged('default')]} driverId={null} selfId="p1" onSetModel={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Default (recommended)' })).toBeInTheDocument());
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect((screen.getByRole('combobox', { name: 'Room model' }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe(
+      'Default (recommended)',
+    );
+  });
 });

@@ -34,6 +34,8 @@ import type { Hotkey } from './hooks/useHotkeys.js';
 import { RoomHeader } from './components/RoomHeader.js';
 import { AutoModeBanner } from './components/AutoModeBanner.js';
 import { deriveAutoMode } from './derive/autoMode.js';
+import { deriveKeyRejected } from './derive/apiKey.js';
+import { readStoredIdentities } from './canvas/identity.js';
 import { TerminalPanel } from './terminal/TerminalPanel.js';
 import { deriveDetectedRepo, deriveGithubBinding } from './githubBinding.js';
 import { shareableRoomLink } from './shareLink.js';
@@ -824,6 +826,15 @@ function RoomShell({
       action: { label: 'Get a new room', onAct: () => globalThis.location.assign('/new') },
     });
   }
+  const keyRejected = deriveKeyRejected(view.events);
+  if (keyRejected && !(status === 'closed' && lastCloseCode === 4409)) {
+    notices.push({
+      id: 'api-key-rejected',
+      severity: 'error',
+      message: 'The provider rejected this room’s API key.',
+      action: { label: 'Replace API key', onAct: () => setReKeyOpen(true) },
+    });
+  }
   if (interruptArmed) {
     notices.push({
       id: 'interrupt-armed',
@@ -1188,9 +1199,13 @@ function RoomShell({
         <ReKeyDialog
           roomId={params.roomId}
           token={params.token}
+          replacing={keyRejected}
+          participant={readStoredIdentities(params.roomId).find((i) => i.participantId === view.selfId) ?? null}
           onSubmitted={() => {
             setReKeyOpen(false);
-            globalThis.location.reload();
+            // A lost key means no socket: reload to reconnect. A replaced key
+            // keeps the socket; the logged api_key_replaced clears the notice.
+            if (!keyRejected) globalThis.location.reload();
           }}
           onCancel={() => setReKeyOpen(false)}
         />
