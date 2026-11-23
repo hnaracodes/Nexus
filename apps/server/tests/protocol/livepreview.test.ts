@@ -87,3 +87,11 @@ describe('previewFromToolStart', () => {
     expect(previewFromToolStart({ toolUseId: 't', toolName: 'Write', input: 'nope' })).toBeNull();
   });
 });
+
+describe('terminal edits (phase 22)', () => {
+  it('an applied end records when it landed and keeps the preview', () => {
+    let state = applyLiveFrame({}, { kind: 'edit_preview', preview: { ...base, origin: 'terminal', streaming: false, hunks: [{ old: 'a', new: 'b', oldDone: true, newDone: true }] } });
+    state = applyLiveFrame(state, { kind: 'edit_preview_end', toolUseId: 'toolu_1', reason: 'applied', at: 1234 });
+    expect(state['toolu_1']).toMatchObject({ origin: 'terminal', appliedAt: 1234, streaming: false });
+  });
+});

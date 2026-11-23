@@ -120,7 +120,15 @@ export function TerminalPanel({
       </div>
       {active === null ? (
         <div className="flex flex-1 items-center justify-center p-3 text-xs text-fg-muted">
-          <p>No terminals open. Use + to open one. Everyone in the room will see it and can type in it.</p>
+          <div className="flex flex-col items-center gap-1 text-center">
+            <p>No terminals open. Use + to open one. Everyone in the room will see it and can type in it.</p>
+            {terminals.claudeWatch === true && (
+              <p>
+                Run <code className="font-mono text-fg">syncode-claude</code> in one and everyone watches Claude Code’s
+                edits type into the editor. You still approve them in the terminal.
+              </p>
+            )}
+          </div>
         </div>
       ) : (
         <div className="min-h-0 flex-1">

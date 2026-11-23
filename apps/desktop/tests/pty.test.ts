@@ -85,3 +85,33 @@ describe.skipIf(process.platform === 'win32')('a real terminal end to end (phase
     }
   }, 20_000);
 });
+
+describe('phase 22: the room adds the terminal-Claude hook address and the claude wrapper', () => {
+  it('adds the room env after filtering, and puts the wrapper dir first on PATH', () => {
+    let spawned: { env: Record<string, string> } | undefined;
+    const fakePty = {
+      spawn: (_shell: string, _args: string[], opts: { env: Record<string, string> }) => {
+        spawned = opts;
+        return { onData: () => undefined, onExit: () => undefined, write: () => undefined, resize: () => undefined, kill: () => undefined };
+      },
+    };
+    const factory = createNodePtyFactory(
+      fakePty as never,
+      { PATH: '/usr/bin:/bin', SHELL: '/bin/sh', SYNCODE_DATA_DIR: '/secret/data' },
+      'darwin',
+    );
+    factory({ cwd: '/tmp', cols: 80, rows: 24, env: { SYNCODE_HOOK_URL: 'http://127.0.0.1:1/x', SYNCODE_HOOK_TOKEN: 't' }, pathPrefix: '/shim' });
+    expect(spawned?.env['SYNCODE_HOOK_URL']).toBe('http://127.0.0.1:1/x');
+    expect(spawned?.env['SYNCODE_HOOK_TOKEN']).toBe('t');
+    expect(spawned?.env['SYNCODE_DATA_DIR']).toBeUndefined(); // the host's own SynCode settings still never leak in
+    expect(spawned?.env['PATH']).toBe('/shim:/usr/bin:/bin');
+  });
+
+  it('changes nothing when the room passes nothing (positive case for older servers)', () => {
+    let spawned: { env: Record<string, string> } | undefined;
+    const fakePty = { spawn: (_s: string, _a: string[], opts: { env: Record<string, string> }) => ((spawned = opts), { onData: () => undefined, onExit: () => undefined, write: () => undefined, resize: () => undefined, kill: () => undefined }) };
+    createNodePtyFactory(fakePty as never, { PATH: '/usr/bin', SHELL: '/bin/sh' }, 'darwin')({ cwd: '/tmp', cols: 80, rows: 24 });
+    expect(spawned?.env['PATH']).toBe('/usr/bin');
+    expect(spawned?.env['SYNCODE_HOOK_URL']).toBeUndefined();
+  });
+});

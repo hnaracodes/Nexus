@@ -33,6 +33,8 @@ export interface Ghost {
 }
 
 export const LANDED_MS = 1500;
+/** The agent id the server gives Claude Code edits reported from the room's terminal. */
+const TERMINAL_AGENT = 'terminal';
 export const DENIED_MS = 2000;
 
 /**
@@ -59,11 +61,16 @@ export function roomCwd(events: readonly SynCodeEvent[]): string | null {
   return null;
 }
 
-/** The file the newest still-typing ghost is writing to — what Following jumps to. */
+/**
+ * The file the newest still-typing ghost is writing to — what Following jumps
+ * to. A terminal Claude edit counts while it waits (it never streams: it is
+ * reported whole, just before it is applied).
+ */
 export function typingGhostPath(ghosts: readonly Ghost[]): string | null {
   for (let i = ghosts.length - 1; i >= 0; i--) {
     const ghost = ghosts[i] as Ghost;
     if (ghost.phase === 'typing') return ghost.path;
+    if (ghost.preview.origin === 'terminal' && ghost.phase === 'waiting') return ghost.path;
   }
   return null;
 }
@@ -128,7 +135,9 @@ export function deriveGhosts(
   }
 
   const ghosts: Ghost[] = [];
-  const nameOf = (agentId: AgentId) => names.get(agentId) ?? (agentId === PRIMARY_AGENT_ID ? 'Agent' : agentId);
+  const nameOf = (agentId: AgentId) =>
+    names.get(agentId) ??
+    (agentId === PRIMARY_AGENT_ID ? 'Agent' : agentId === TERMINAL_AGENT ? 'Claude Code (terminal)' : agentId);
 
   const build = (toolUseId: string, preview: EditPreview, phase: GhostPhase, decidedBy: string | null, settledAt: number | null) => {
     const path = preview.path === null ? null : workspaceRelative(preview.path, cwd);
@@ -153,10 +162,17 @@ export function deriveGhosts(
     build(toolUseId, start.preview, waiting.has(toolUseId) ? 'waiting' : 'applying', null, null);
   }
 
-  // Still being typed: only in the live previews (no tool_start logged yet).
+  // Only in the live previews: still being typed by an agent (no tool_start
+  // logged yet), or an edit by Claude Code in the room's terminal (phase 22,
+  // watch only — the log does not carry those; it is approved in that terminal).
   for (const [toolUseId, preview] of Object.entries(livePreviews)) {
     if (starts.has(toolUseId)) continue;
-    build(toolUseId, preview, preview.streaming ? 'typing' : 'applying', null, null);
+    if (preview.appliedAt !== undefined) {
+      if (now - preview.appliedAt <= LANDED_MS) build(toolUseId, preview, 'landed', null, preview.appliedAt);
+      continue;
+    }
+    const phase: GhostPhase = preview.streaming ? 'typing' : preview.origin === 'terminal' ? 'waiting' : 'applying';
+    build(toolUseId, preview, phase, null, null);
   }
   return ghosts;
 }

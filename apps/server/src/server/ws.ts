@@ -4,7 +4,7 @@ import type { AgentId, AgentProvider, SynCodeEvent, UnsequencedEvent } from '@sy
 import { PRIMARY_AGENT_ID, agentIdOf } from '@syncode/protocol/events';
 import type { DocPresenceEntry, ServerFrame } from '@syncode/protocol/wire';
 import { applyLiveFrame } from '@syncode/protocol/livepreview';
-import type { EditPreview } from '@syncode/protocol/livepreview';
+import type { EditPreview, LiveFrame } from '@syncode/protocol/livepreview';
 import { createSink } from '../log/index.js';
 import { projectAgents } from '../log/replay.js';
 import { redactEvent } from '../log/redact.js';
@@ -188,6 +188,8 @@ export interface RoomRuntime {
    * an entry leaves when its preview ends (complete or abandoned).
    */
   livePreviews(): EditPreview[];
+  /** Fold one live frame into `livePreviews` and broadcast it (agents and terminal edits alike). */
+  broadcastLive(frame: LiveFrame): void;
   /** Broadcast the transient `fleet` frame — liveness, never membership. */
   broadcastFleet(): void;
   /**
@@ -332,6 +334,14 @@ export function attachRoom(
     sink,
     approvals,
     livePreviews: () => Object.values(livePreviews),
+    broadcastLive(frame: LiveFrame): void {
+      livePreviews = applyLiveFrame(livePreviews, frame);
+      if (frame.kind === 'edit_preview_end' && frame.reason !== 'applied') {
+        const { [frame.toolUseId]: _ended, ...rest } = livePreviews;
+        livePreviews = rest;
+      }
+      runtime.broadcast(frame);
+    },
     agents,
     get agent(): AgentHandle {
       const primary = agents.get(PRIMARY_AGENT_ID);
@@ -411,12 +421,7 @@ export function attachRoom(
               return;
             }
             const stamped = frame.kind === 'edit_preview' ? { ...frame, preview: { ...frame.preview, agentId } } : frame;
-            livePreviews = applyLiveFrame(livePreviews, stamped);
-            if (stamped.kind === 'edit_preview_end') {
-              const { [stamped.toolUseId]: _ended, ...rest } = livePreviews;
-              livePreviews = rest;
-            }
-            runtime.broadcast(stamped);
+            runtime.broadcastLive(stamped);
           },
           // Bound per agent so the queue can attribute a waiting request to
           // the agent that is blocked on it — `agentId` is captured here, not

@@ -38,7 +38,18 @@ export interface PtyProcess {
  * Spawns the host's shell. Supplied by the desktop shell; absent on a hosted
  * server, which is what makes terminals desktop-only by construction.
  */
-export type PtyFactory = (options: { cwd: string; cols: number; rows: number }) => PtyProcess;
+export type PtyFactory = (options: {
+  cwd: string;
+  cols: number;
+  rows: number;
+  /**
+   * Phase 22: variables for this terminal's shell beyond the host's own (the
+   * terminal-Claude hook address and secret), and a directory to put FIRST on
+   * its PATH (the `claude` wrapper). Both optional: a factory may ignore them.
+   */
+  env?: Record<string, string>;
+  pathPrefix?: string;
+}) => PtyProcess;
 
 export interface TerminalPeer {
   participantId: string;
@@ -54,6 +65,9 @@ export const MAX_TERMINALS_PER_ROOM = 8;
 export interface TerminalRoomDeps {
   cwd: string;
   factory: PtyFactory;
+  /** Phase 22: extra shell environment per terminal opened, and a PATH prefix. */
+  env?: () => Record<string, string>;
+  pathPrefix?: string;
   /** Append to the room's log (and broadcast it). */
   commit(event: UnsequencedEvent): void;
   /** Send one frame to one socket. Sockets are opaque here. */
@@ -132,7 +146,13 @@ export function createTerminalRoom(deps: TerminalRoomDeps): TerminalRoom {
         return { ok: false, reason: `A room can have at most ${MAX_TERMINALS_PER_ROOM} terminals open.` };
       }
       const termId = `term_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-      const pty = deps.factory({ cwd: deps.cwd, cols, rows });
+      const pty = deps.factory({
+        cwd: deps.cwd,
+        cols,
+        rows,
+        ...(deps.env === undefined ? {} : { env: deps.env() }),
+        ...(deps.pathPrefix === undefined ? {} : { pathPrefix: deps.pathPrefix }),
+      });
       opened += 1;
       const terminal: Terminal = {
         termId,

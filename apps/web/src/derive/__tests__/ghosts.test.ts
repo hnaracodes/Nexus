@@ -90,3 +90,26 @@ describe('deriveGhosts', () => {
     expect(deriveGhosts(events, {}, T0)).toEqual([]);
   });
 });
+
+describe('terminal Claude edits (phase 22, watch only)', () => {
+  const terminalPreview: EditPreview = {
+    ...streaming,
+    toolUseId: 'term_toolu_9',
+    agentId: 'terminal',
+    origin: 'terminal',
+    streaming: false,
+    hunks: [{ old: 'a = 1', new: 'a = 2', oldDone: true, newDone: true }],
+  };
+
+  it('waits (for approval in the terminal) under a clear name, and Following goes to it', () => {
+    const [ghost] = deriveGhosts([created()], { term_toolu_9: terminalPreview }, T0);
+    expect(ghost).toMatchObject({ phase: 'waiting', agentName: 'Claude Code (terminal)', path: 'src/app.ts' });
+    expect(typingGhostPath([ghost!])).toBe('src/app.ts');
+  });
+
+  it('lands when applied, then is gone after the highlight', () => {
+    const applied = { term_toolu_9: { ...terminalPreview, appliedAt: T0 } };
+    expect(deriveGhosts([created()], applied, T0 + 500)[0]?.phase).toBe('landed');
+    expect(deriveGhosts([created()], applied, T0 + 1501)).toEqual([]);
+  });
+});

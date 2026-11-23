@@ -1,6 +1,9 @@
 import type { IncomingMessage, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createAdaptorServer } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -10,6 +13,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { createTerminalRoom } from './terminals.js';
+import { framesForHook, writeClaudeShim } from './terminalClaude.js';
 import { createRelayServer } from '../relay/relayServer.js';
 import type { RelayLimits, RelayServer } from '../relay/relayServer.js';
 import { RELAY_HOST_PATH, roomIdOfApiPath } from '../relay/protocol.js';
@@ -1168,6 +1172,7 @@ export function createServer(
           enabled: terminals.enabled,
           canManage: hostSockets.has(socket),
           list,
+          claudeWatch: claudeShim() !== null,
         }),
       );
     }
@@ -1179,9 +1184,13 @@ export function createServer(
     if (existing !== undefined) return existing;
     const runtime = getRuntime(room.id);
     if (runtime === undefined) return undefined;
+    const shim = claudeShim();
     const created: TerminalRoom = createTerminalRoom({
       cwd: room.cwd,
       factory: ptyFactory,
+      // Phase 22: terminal Claude reports its edits to this room (watch only).
+      env: () => terminalClaudeEnv(room.id),
+      ...(shim === null ? {} : { pathPrefix: shim.dir }),
       commit: (event) => void runtime.commit(event),
       send: (socket, frame) => (socket as WebSocket).send(JSON.stringify(frame)),
       onListChanged: () => sendTerminals(room, created),
@@ -1190,6 +1199,94 @@ export function createServer(
     return created;
   }
   // --- END phase-19b terminals ---
+
+  // --- BEGIN phase-22 terminal Claude (watch only) ---
+  /**
+   * The Claude Code CLI someone runs in this room's terminal reports its edits
+   * here (terminalClaude.ts), so the room watches them type in and land. It is
+   * approved in that terminal, not by the room — the user's decision.
+   *
+   * Two locks, like the folder lock in §11: the request must come from THIS
+   * machine (loopback peer, read from the socket — a relayed or LAN guest never
+   * is), and carry the room's hook secret, which only exists in the
+   * environment of this room's own terminals. Anyone typing in the terminal can
+   * read that secret, but they already have a shell on this machine; the worst
+   * they can do with it is draw a fake ghost.
+   */
+  const hookTokens = new Map<string, string>();
+  function hookTokenFor(roomId: string): string {
+    let token = hookTokens.get(roomId);
+    if (token === undefined) {
+      token = randomBytes(32).toString('hex');
+      hookTokens.set(roomId, token);
+    }
+    return token;
+  }
+  let shimCache: { dir: string; settingsPath: string } | null | undefined;
+  /** The `claude` wrapper, written once per process. POSIX shells only (not PowerShell). */
+  function claudeShim(): { dir: string; settingsPath: string } | null {
+    if (shimCache === undefined) {
+      try {
+        shimCache = process.platform === 'win32' ? null : writeClaudeShim(mkdtempSync(join(tmpdir(), 'syncode-claude-')));
+      } catch {
+        shimCache = null;
+      }
+    }
+    return shimCache;
+  }
+  function terminalClaudeEnv(roomId: string): Record<string, string> {
+    const address = server.address();
+    const shim = claudeShim();
+    if (shim === null || address === null || typeof address !== 'object') return {};
+    return {
+      SYNCODE_HOOK_URL: `http://127.0.0.1:${address.port}/api/rooms/${encodeURIComponent(roomId)}/terminal-hook`,
+      SYNCODE_HOOK_TOKEN: hookTokenFor(roomId),
+      SYNCODE_CLAUDE_SETTINGS: shim.settingsPath,
+    };
+  }
+  if (ptyFactory !== undefined) {
+    app.post('/api/rooms/:id/terminal-hook', bodyLimit({ maxSize: 4 * 1024 * 1024 }), async (c) => {
+      const room = getRoom(c.req.param('id'));
+      if (room === undefined) return c.json({ error: 'No such room.' }, 404);
+      if (!isLoopbackAddress(getConnInfo(c).remote.address)) return c.json({ error: 'Only this machine may report.' }, 403);
+      const expected = hookTokens.get(room.id);
+      const given = c.req.header('X-SynCode-Hook') ?? '';
+      if (
+        expected === undefined ||
+        given.length !== expected.length ||
+        !timingSafeEqual(Buffer.from(given), Buffer.from(expected))
+      ) {
+        return c.json({ error: 'Invalid hook secret.' }, 401);
+      }
+      const outcome = framesForHook(await c.req.json().catch(() => null));
+      if (outcome === null) return c.json({ error: 'Not a Claude Code hook payload.' }, 400);
+      const runtime = getRuntime(room.id);
+      if (runtime === undefined) return c.json({ ok: true });
+      const abandon = (toolUseId: string): void => {
+        if (runtime.livePreviews().some((p) => p.toolUseId === toolUseId)) {
+          runtime.broadcastLive({ kind: 'edit_preview_end', toolUseId, reason: 'abandoned' });
+        }
+      };
+      if (outcome.kind === 'preview') {
+        runtime.broadcastLive(outcome.frame);
+        // Declined in the terminal, or Claude Code quit: never a stuck ghost.
+        const id = outcome.frame.preview.toolUseId;
+        setTimeout(() => {
+          if (runtime.livePreviews().some((p) => p.toolUseId === id && p.appliedAt === undefined)) abandon(id);
+        }, 120_000).unref();
+      } else if (outcome.kind === 'applied') {
+        if (runtime.livePreviews().some((p) => p.toolUseId === outcome.toolUseId)) {
+          runtime.broadcastLive({ kind: 'edit_preview_end', toolUseId: outcome.toolUseId, reason: 'applied', at: Date.now() });
+          // The "landed" highlight is shown for 1.5 s; then drop it everywhere.
+          setTimeout(() => abandon(outcome.toolUseId), 3_000).unref();
+        }
+      } else if (outcome.kind === 'stop') {
+        for (const p of runtime.livePreviews()) if (p.origin === 'terminal' && p.appliedAt === undefined) abandon(p.toolUseId);
+      }
+      return c.json({ ok: true });
+    });
+  }
+  // --- END phase-22 terminal Claude ---
 
   const server = createAdaptorServer({ fetch: app.fetch }) as Server;
   const wss = new WebSocketServer({ noServer: true });

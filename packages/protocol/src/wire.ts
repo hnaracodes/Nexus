@@ -139,6 +139,12 @@ export type ServerFrame =
       /** Whether THIS socket is the host's, and so may flip `enabled`. Per socket. */
       canManage: boolean;
       list: TerminalEntry[];
+      /**
+       * Phase 22: whether `syncode-claude` (and usually `claude`) in these
+       * terminals reports Claude Code's edits to the room, which watches them
+       * type in and land. False/absent: not on this host (e.g. PowerShell).
+       */
+      claudeWatch?: boolean;
     }
   /**
    * Phase 20. The links that reach this room from OTHER machines: `web` while

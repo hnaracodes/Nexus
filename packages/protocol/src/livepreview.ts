@@ -57,6 +57,14 @@ export interface EditPreview {
   /** The preview hit the size cap; the text stops growing (the edit itself is unaffected). */
   truncated: boolean;
   parentToolUseId?: string;
+  /**
+   * Phase 22: 'terminal' for an edit by the Claude Code CLI someone is running
+   * in the room's shared terminal (watch only — it is approved in that
+   * terminal, not by the room). Absent for SynCode's own agents.
+   */
+  origin?: 'terminal';
+  /** Epoch ms when the edit was applied (terminal edits only; see 'applied'). */
+  appliedAt?: number;
 }
 
 export type LiveFrame =
@@ -64,8 +72,12 @@ export type LiveFrame =
   | { kind: 'edit_preview'; preview: EditPreview }
   /** More typed text for one field of one hunk. */
   | { kind: 'edit_preview_text'; toolUseId: string; hunk: number; field: 'old' | 'new'; text: string }
-  /** `complete`: fully generated (the log takes over). `abandoned`: interrupted, never happened. */
-  | { kind: 'edit_preview_end'; toolUseId: string; reason: 'complete' | 'abandoned' };
+  /**
+   * `complete`: fully generated (the log takes over). `abandoned`: never
+   * happened. `applied` (terminal edits, which the log does not carry): the
+   * edit landed at `at` (epoch ms).
+   */
+  | { kind: 'edit_preview_end'; toolUseId: string; reason: 'complete' | 'abandoned' | 'applied'; at?: number };
 
 const EMPTY_HUNK: EditPreviewHunk = { old: '', new: '', oldDone: false, newDone: false };
 
@@ -101,6 +113,7 @@ export function applyLiveFrame(
           ...current,
           streaming: false,
           hunks: current.hunks.map((h) => ({ ...h, oldDone: true, newDone: true })),
+          ...(frame.reason === 'applied' ? { appliedAt: frame.at ?? 0 } : {}),
         },
       };
     }

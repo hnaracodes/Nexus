@@ -80,6 +80,8 @@ export interface RoomView {
     enabled: boolean;
     /** Whether this socket is the host's, and so may flip `enabled`. */
     canManage: boolean;
+    /** Phase 22: Claude Code run in these terminals is watched by the room. */
+    claudeWatch?: boolean;
     list: TerminalEntry[];
   };
   /**
@@ -166,7 +168,13 @@ export function reduce(view: RoomView, frame: ServerFrame): RoomView {
     case 'terminals':
       return {
         ...view,
-        terminals: { available: true, enabled: frame.enabled, canManage: frame.canManage, list: frame.list },
+        terminals: {
+          available: true,
+          enabled: frame.enabled,
+          canManage: frame.canManage,
+          list: frame.list,
+          ...(frame.claudeWatch === true ? { claudeWatch: true } : {}),
+        },
       };
     case 'edit_preview':
     case 'edit_preview_text':

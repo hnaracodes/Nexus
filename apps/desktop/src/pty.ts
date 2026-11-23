@@ -37,14 +37,24 @@ export function createNodePtyFactory(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): PtyFactory {
-  return ({ cwd, cols, rows }) => {
+  return ({ cwd, cols, rows, env: extra, pathPrefix }) => {
     // A LOGIN shell on macOS/Linux: an app launched from the Dock gets a thin
     // PATH (the "spawn node ENOENT" lesson in CLAUDE.md §9), and `-l` makes
     // the shell read the host's profile, so nvm, Homebrew and the rest are
     // there exactly as in their own terminal.
     const shell = platform === 'win32' ? 'powershell.exe' : (env['SHELL'] ?? '/bin/zsh');
     const args = platform === 'win32' ? [] : ['-l'];
-    const proc = pty.spawn(shell, args, { name: 'xterm-256color', cwd, cols, rows, env: shellEnv(env) });
+    // Phase 22: the room's additions (terminal-Claude hook address/secret) go
+    // in AFTER shellEnv strips the host's own SYNCODE_* settings, and the
+    // `claude` wrapper's directory goes first on PATH. A login profile may
+    // reorder PATH (macOS path_helper, rc files prepending ~/.local/bin), so
+    // the wrapper is also installed as `syncode-claude`, which always resolves.
+    const shellVars = { ...shellEnv(env), ...(extra ?? {}) };
+    if (pathPrefix !== undefined && pathPrefix !== '') {
+      const delimiter = platform === 'win32' ? ';' : ':';
+      shellVars['PATH'] = shellVars['PATH'] === undefined ? pathPrefix : `${pathPrefix}${delimiter}${shellVars['PATH']}`;
+    }
+    const proc = pty.spawn(shell, args, { name: 'xterm-256color', cwd, cols, rows, env: shellVars });
     return {
       onData: (listener) => void proc.onData(listener),
       onExit: (listener) => void proc.onExit(({ exitCode }) => listener({ exitCode })),
