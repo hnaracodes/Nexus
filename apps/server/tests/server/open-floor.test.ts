@@ -96,7 +96,10 @@ describe('open floor — turn batching over real sockets', () => {
     ada.socket.close();
   });
 
-  it('coalesces two people typing during one turn into a single batch', async () => {
+  // Phase 22: mid-turn prompts no longer wait for the turn to end and coalesce;
+  // they STEER the running agent (the user's decision). Still admitted, ordered
+  // and attributed by the server (I2'), and the driver is still marked.
+  it('two people typing during one turn both reach the agent at once, each attributed', async () => {
     const { room, seen } = stubbedRoom();
     const qs = `room=${room.id}&token=${room.token}`;
     const ada = await connect(`${qs}&name=Ada`);
@@ -104,28 +107,29 @@ describe('open floor — turn batching over real sockets', () => {
     const bob = await connect(`${qs}&name=Bob`);
     await settle();
 
-    // Ada's prompt opens a turn that never ends, so the next two are buffered.
     ada.socket.send(JSON.stringify({ kind: 'prompt', text: 'occupy the turn' }));
     await settle();
     ada.socket.send(JSON.stringify({ kind: 'prompt', text: 'add error handling' }));
     bob.socket.send(JSON.stringify({ kind: 'prompt', text: 'also update the README' }));
     await settle();
 
-    // Both were logged — nobody was turned away.
+    // Both were logged — nobody was turned away — and in order.
     const texts = events(ada.frames)
       .filter((e) => e.type === 'user_prompt')
       .map((e) => e.text);
     expect(texts).toEqual(['occupy the turn', 'add error handling', 'also update the README']);
 
-    // But only the first has been handed to the agent.
-    expect(batches(ada.frames)).toHaveLength(1);
-    expect(seen).toEqual(['[Ada]: occupy the turn']);
+    // All three reached the agent: the later two mid-turn, saying so.
+    expect(batches(ada.frames)).toHaveLength(3);
+    expect(seen[0]).toBe('[Ada]: occupy the turn');
+    expect(seen[1]).toMatch(/^\[Ada( — driver)?, while you were working\]: add error handling$/);
+    expect(seen[2]).toBe('[Bob, while you were working]: also update the README');
 
     ada.socket.close();
     bob.socket.close();
   });
 
-  it('discards buffered prompts when someone hits stop, and they never reach the agent', async () => {
+  it('Stop is logged with who stopped it, drops nothing already steered in, and the next prompt starts a fresh turn', async () => {
     const { room, seen } = stubbedRoom();
     const qs = `room=${room.id}&token=${room.token}`;
     const ada = await connect(`${qs}&name=Ada`);
@@ -135,24 +139,19 @@ describe('open floor — turn batching over real sockets', () => {
 
     ada.socket.send(JSON.stringify({ kind: 'prompt', text: 'occupy the turn' }));
     await settle();
-    bob.socket.send(JSON.stringify({ kind: 'prompt', text: 'queued behind it' }));
+    bob.socket.send(JSON.stringify({ kind: 'prompt', text: 'steered in' }));
     await settle();
 
     bob.socket.send(JSON.stringify({ kind: 'interrupt' }));
     await settle();
 
-    const discarded = events(ada.frames).filter(
-      (e): e is PromptBatchDiscarded => e.type === 'prompt_batch_discarded',
-    );
-    expect(discarded).toHaveLength(1);
-    expect(discarded[0]?.promptSeqs).toEqual([seqOf(ada.frames, 'queued behind it')]);
-    expect(discarded[0]?.byDisplayName).toBe('Bob');
+    expect(events(ada.frames).some((e) => e.type === 'prompt_batch_discarded')).toBe(false);
+    const stopped = events(ada.frames).find((e) => e.type === 'interrupted');
+    expect(stopped !== undefined && 'displayName' in stopped && stopped.displayName).toBe('Bob');
 
-    // The point of the whole exercise: stop meant stop.
-    expect(seen).toEqual(['[Ada]: occupy the turn']);
-    // And the text survives in the log, so the client can offer a resend (I3).
-    expect(events(ada.frames).some((e) => e.type === 'user_prompt' && e.text === 'queued behind it'))
-      .toBe(true);
+    ada.socket.send(JSON.stringify({ kind: 'prompt', text: 'next task' }));
+    await settle();
+    expect(seen.at(-1)).toBe('[Ada]: next task');
 
     ada.socket.close();
     bob.socket.close();

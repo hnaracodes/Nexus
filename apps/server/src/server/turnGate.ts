@@ -86,6 +86,11 @@ export interface TurnGate {
   submit(prompt: PendingPrompt, roster?: Roster | null): Batch | null;
   /** Call when `agent_idle` is observed. Returns the next batch, or null. */
   onIdle(roster?: Roster | null): Batch | null;
+  /**
+   * Phase 22 (steering): take whatever is waiting NOW, without ending the
+   * running turn — the agent receives it mid-turn. Null when nothing waits.
+   */
+  steer(): Batch | null;
   /** Drop everything buffered; returns the seqs dropped. For interrupt. */
   discard(): number[];
 }
@@ -108,6 +113,14 @@ export function createTurnGate(): TurnGate {
     return { text: render(batch, roster), promptSeqs: batch.map((p) => p.seq) };
   }
 
+  /** A mid-turn message: who sent it, whether they drive, and that it arrived mid-turn. */
+  function flushSteer(): Batch | null {
+    if (buffer.length === 0) return null;
+    const batch = buffer;
+    buffer = [];
+    return { text: renderSteer(batch), promptSeqs: batch.map((p) => p.seq) };
+  }
+
   return {
     submit(prompt: PendingPrompt, roster: Roster | null = null): Batch | null {
       buffer.push(prompt);
@@ -116,6 +129,10 @@ export function createTurnGate(): TurnGate {
     onIdle(roster: Roster | null = null): Batch | null {
       busy = false;
       return flush(roster);
+    },
+    steer(): Batch | null {
+      // `busy` stays true: the turn is still running.
+      return flushSteer();
     },
     discard(): number[] {
       const dropped = buffer.map((p) => p.seq);
@@ -142,6 +159,19 @@ function render(batch: PendingPrompt[], roster: Roster | null): string {
   const preamble = renderRosterPreamble(roster);
   const body = renderBody(batch);
   return preamble === '' ? body : `${preamble}\n\n${body}`;
+}
+
+/**
+ * Phase 22 steering. Unlike a turn-starting prompt, a mid-turn message always
+ * says who sent it and whether they are the driver: it can contradict what the
+ * agent is already doing on someone else's instruction, and driver precedence
+ * (I2') is how the agent resolves that. It also says it arrived mid-turn, so
+ * the agent treats it as a course correction rather than a fresh task.
+ */
+function renderSteer(batch: PendingPrompt[]): string {
+  return batch
+    .map((p) => `[${p.displayName}${p.wasDriver ? ' — driver' : ''}, while you were working]: ${p.text}`)
+    .join('\n');
 }
 
 function renderBody(batch: PendingPrompt[]): string {

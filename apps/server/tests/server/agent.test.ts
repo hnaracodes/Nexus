@@ -179,17 +179,19 @@ describe('phase-4 turn batching', () => {
     expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1]]);
   });
 
-  it('holds prompts arriving mid-turn — nothing reaches the SDK until idle', () => {
+  // Phase 22 replaced "hold until idle, then batch" with steering (the user's
+  // decision: anyone's message reaches a running agent). Each prompt is still
+  // admitted, ordered and attributed by the server (I2'); see steering.test.ts.
+  it('steers: each prompt arriving mid-turn reaches the agent at once, in order', () => {
     const h = harness(() => deadSession(), 60_000);
     h.handle.submit(prompt('first'));
     h.handle.submit(prompt('second', false));
     h.handle.submit(prompt('third', false));
 
-    // Still exactly one delivery: the session never emitted `result`.
-    expect(delivered(h.events)).toHaveLength(1);
+    expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1], [2], [3]]);
   });
 
-  it('releases everything buffered as one batch when the turn ends', async () => {
+  it('leaves nothing waiting for the turn to end', async () => {
     let endTurn: () => void = () => undefined;
     const turnOver = new Promise<void>((resolve) => {
       endTurn = resolve;
@@ -214,21 +216,19 @@ describe('phase-4 turn batching', () => {
     endTurn();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1], [2, 3]]);
+    expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1], [2], [3]]);
   });
 
-  it('discards buffered prompts on interrupt and names who stopped it', async () => {
+  it('Stop discards nothing that already reached the agent', async () => {
     const h = harness(() => deadSession(), 60_000);
     h.handle.submit(prompt('running'));
-    h.handle.submit(prompt('queued', false));
+    h.handle.submit(prompt('steered', false));
 
     await h.handle.interrupt(STOPPER);
 
-    const discarded = h.events.filter((e) => e.type === 'prompt_batch_discarded');
-    expect(discarded).toHaveLength(1);
-    expect(discarded[0]).toMatchObject({ promptSeqs: [2], byDisplayName: 'Ada' });
-    // And the discarded prompt was never handed to the agent.
-    expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1]]);
+    // Steering delivered both; there is no buffer for Stop to drop.
+    expect(h.events.some((e) => e.type === 'prompt_batch_discarded')).toBe(false);
+    expect(delivered(h.events).map((e) => e.promptSeqs)).toEqual([[1], [2]]);
   });
 
   it('logs no discard event when the buffer was already empty', async () => {
@@ -498,8 +498,11 @@ describe('sibling roster preamble (phase 17d)', () => {
     h.handle.submit(prompt('first'));
     expect(await h.nextDelivered()).toBe('[Ada]: first');
 
-    h.handle.submit(prompt('second', false));
+    // After the turn ends, so this is a NEW turn (a mid-turn message steers
+    // without a roster — phase 22).
     endTurn();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.handle.submit(prompt('second', false));
     const second = await h.nextDelivered();
     expect(second).toContain('You are Agent [agent_agent0000000].');
     expect(second).toContain('- Beta [agent_beta00000000] (anthropic, working)');

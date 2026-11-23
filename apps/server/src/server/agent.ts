@@ -296,7 +296,7 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
    * healthy long turn, and a slow-but-working agent would trip a spurious
    * "No response from the agent" error.
    */
-  function deliver(batch: Batch): void {
+  function deliver(batch: Batch, priority?: 'next'): void {
     turnActive = true;
     armWatchdog();
     emit({
@@ -309,6 +309,10 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
       message: { role: 'user', content: batch.text },
       parent_tool_use_id: null,
       session_id: room.id,
+      // Phase 22 steering: 'next' folds a mid-turn message into the running
+      // turn at its next step (measured with the real model on SDK 0.3.330:
+      // the agent changed course after its current tool call, in one turn).
+      ...(priority === undefined ? {} : { priority }),
     } as PromptMessage);
   }
 
@@ -540,6 +544,14 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
           // A turn's end: anything still being typed was never finished.
           live?.abandonAll();
           clearWatchdog();
+          // Phase 22: a steered message that missed the running turn starts
+          // another one by itself. The SDK says so (queued_turn_count > 0):
+          // stay in-turn, so that turn's tools still reach the room's gate.
+          const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
+          if (typeof queued === 'number' && queued > 0) {
+            armWatchdog();
+            continue;
+          }
           // The turn boundary. Anything typed while that turn ran goes now,
           // as one batch, and re-arms the watchdog via deliver().
           const next = turns.onIdle(deps.roster?.() ?? null);
@@ -556,7 +568,16 @@ export function startAgent(room: Room, emit: EmitFn, deps: AgentDeps = {}): Agen
   return {
     submit(prompt: PendingPrompt): void {
       const batch = turns.submit(prompt, deps.roster?.() ?? null);
-      if (batch !== null) deliver(batch);
+      if (batch !== null) {
+        deliver(batch);
+        return;
+      }
+      // Phase 22: the agent is mid-turn. Anyone may steer it (the user's
+      // decision): the message is admitted, ordered and attributed as always
+      // (I2'), logged as delivered, and reaches the agent NOW rather than
+      // waiting for the turn to end.
+      const steer = turns.steer();
+      if (steer !== null) deliver(steer, 'next');
     },
     async interrupt(by: Interrupter): Promise<void> {
       clearWatchdog();
