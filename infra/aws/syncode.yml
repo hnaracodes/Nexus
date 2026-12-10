@@ -208,6 +208,11 @@ Resources:
             mkdir -p /data
             mount "$dev" /data
           fi
+          # Later boots mount it from fstab, BEFORE docker (see the drop-in):
+          # a container restarted against an unmounted /data would write the
+          # event log to the root disk.
+          grep -q '^LABEL=syncode-data ' /etc/fstab \
+            || echo 'LABEL=syncode-data /data ext4 defaults,nofail 0 2' >> /etc/fstab
 
           # A container must never reach instance metadata (the instance role).
           # Hop limit 1 already stops it; this is the second net.
@@ -255,12 +260,20 @@ Resources:
           WantedBy=multi-user.target
           UNIT
 
+          mkdir -p /etc/systemd/system/docker.service.d
+          cat > /etc/systemd/system/docker.service.d/data-mount.conf <<'DROPIN'
+          [Unit]
+          RequiresMountsFor=/data
+          DROPIN
+
           dnf install -y docker
           systemctl daemon-reload
-          systemctl enable --now docker
-          # First boot has no image yet; the first deploy starts the server.
-          systemctl enable syncode.service
-          systemctl start syncode.service || true
+          systemctl enable docker syncode.service
+          # --no-block is load-bearing: docker is ordered after cloud-final,
+          # which is this script, so a blocking start here never returns.
+          # On first boot there may be no image yet; the first deploy runs
+          # syncode-start again.
+          systemctl start --no-block syncode.service
 
   DataVolumeAttachment:
     Type: AWS::EC2::VolumeAttachment
