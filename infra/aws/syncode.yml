@@ -1,0 +1,347 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  SynCode hosted server: one EC2 instance running the repo's Docker image, a
+  persistent EBS volume at /data, and CloudFront in front for HTTPS on a
+  cloudfront.net address. Deployed by scripts/deploy-aws.sh.
+
+# What this replaces from fly.toml:
+#   Fly machine (shared-cpu-1x, 1 GB)  -> EC2 instance (t4g.small, 2 GB, arm64)
+#   Fly volume nexus_data at /data     -> DataVolume (EBS gp3) at /data
+#   Fly proxy + nexus-mvp.fly.dev      -> CloudFront distribution + VPC origin
+#   fly secrets                        -> SSM parameters under /<stack>/env/
+#
+# Invariants worth knowing before editing:
+#   * Port 8080 has NO ingress rule here. scripts/deploy-aws.sh adds one whose
+#     source is the security group CloudFront creates for the VPC origin, so
+#     only this account's distribution can reach the server. That is what makes
+#     the CloudFront-Viewer-Address header (rate limiting) trustworthy.
+#   * The instance metadata service must stay unreachable from the container:
+#     an agent's run_command runs there, and metadata hands out the instance
+#     role, which can read the GitHub App key. Hop limit 1 + the DOCKER-USER
+#     rule in the start script are both deliberate.
+#   * The instance never gets a local-host flag or a PTY factory (CLAUDE.md
+#     section 11). Nothing here sets SYNCODE_LOCAL_HOST.
+
+Parameters:
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Amazon Linux 2023 arm64 AMI. A literal id on purpose: an SSM "latest"
+      parameter would replace the instance on every stack update.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+  DataVolumeSizeGb:
+    Type: Number
+    Default: 10
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Ref 'AWS::StackName' }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - { Key: Name, Value: !Ref 'AWS::StackName' }
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  # No ingress on purpose; see the header comment. Outbound is open because the
+  # server clones repositories and calls model providers.
+  ServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SynCode server. Ingress is added by deploy-aws.sh from the CloudFront VPC origin group only.
+      VpcId: !Ref Vpc
+
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Ref 'AWS::StackName'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"drop old untagged images",
+            "selection":{"tagStatus":"untagged","countType":"imageCountMoreThan","countNumber":5},
+            "action":{"type":"expire"}}]}
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Shell and deploys go through SSM; no SSH port, no key pair.
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: pull-image-and-read-config
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchCheckLayerAvailability
+                Resource: !GetAtt Repository.Arn
+              - Effect: Allow
+                Action: ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/env
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/env/*
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref DataVolumeSizeGb
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-data' }
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          HttpEndpoint: enabled
+
+  Instance:
+    Type: AWS::EC2::Instance
+    DependsOn: SubnetRoute
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref ServerSecurityGroup]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+      Tags:
+        - { Key: Name, Value: !Ref 'AWS::StackName' }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          cat > /etc/syncode.conf <<'CONF'
+          REGION=${AWS::Region}
+          REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+          IMAGE=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${Repository}:live
+          ENV_PATH=/${AWS::StackName}/env
+          DATA_VOLUME_ID=${DataVolume}
+          CONF
+
+          cat > /usr/local/bin/syncode-start <<'START'
+          #!/bin/bash
+          # Mounts /data, pulls the :live image, and (re)starts the server.
+          # Run at boot by syncode.service and on every deploy through SSM.
+          set -euo pipefail
+          . /etc/syncode.conf
+
+          # The data volume is attached after the instance exists, so wait for it.
+          dev="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$(echo "$DATA_VOLUME_ID" | tr -d -)"
+          for _ in $(seq 1 120); do [ -e "$dev" ] && break; sleep 5; done
+          [ -e "$dev" ] || { echo "data volume $DATA_VOLUME_ID never appeared" >&2; exit 1; }
+          if ! mountpoint -q /data; then
+            # Format ONLY a volume with no filesystem at all. Never reformat data.
+            if [ -z "$(blkid -o value -s TYPE "$dev" || true)" ]; then mkfs.ext4 -L syncode-data "$dev"; fi
+            mkdir -p /data
+            mount "$dev" /data
+          fi
+
+          # A container must never reach instance metadata (the instance role).
+          # Hop limit 1 already stops it; this is the second net.
+          iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null \
+            || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP
+
+          aws ecr get-login-password --region "$REGION" \
+            | docker login --username AWS --password-stdin "$REGISTRY"
+          docker pull "$IMAGE"
+
+          # Config and secrets come from SSM into a root-only file on tmpfs,
+          # are handed to docker, and the file is removed. Inside the container
+          # docker-entrypoint.sh keeps the secrets out of node's environment.
+          umask 077
+          envfile=$(mktemp /run/syncode-env.XXXXXX)
+          trap 'rm -f "$envfile"' EXIT
+          aws ssm get-parameters-by-path --region "$REGION" --path "$ENV_PATH" --with-decryption \
+            --query 'Parameters[].[Name,Value]' --output text \
+            | while IFS=$'\t' read -r name value; do printf '%s=%s\n' "${!name##*/}" "$value"; done > "$envfile"
+          grep -q '^SYNCODE_PUBLIC_URL=https://' "$envfile" \
+            || { echo "SYNCODE_PUBLIC_URL missing under $ENV_PATH" >&2; exit 1; }
+
+          docker rm -f syncode 2>/dev/null || true
+          docker run -d --name syncode --restart unless-stopped \
+            --env-file "$envfile" -e SYNCODE_PROXY=cloudfront \
+            -p 8080:8080 -v /data:/data \
+            --log-opt max-size=20m --log-opt max-file=5 \
+            "$IMAGE"
+          START
+          chmod 0755 /usr/local/bin/syncode-start
+
+          cat > /etc/systemd/system/syncode.service <<'UNIT'
+          [Unit]
+          Description=SynCode server container
+          After=docker.service network-online.target
+          Wants=network-online.target
+          Requires=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/bin/syncode-start
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+
+          dnf install -y docker
+          systemctl daemon-reload
+          systemctl enable --now docker
+          # First boot has no image yet; the first deploy starts the server.
+          systemctl enable syncode.service
+          systemctl start syncode.service || true
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref Instance
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  VpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    DependsOn: GatewayAttachment
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: !Ref 'AWS::StackName'
+        Arn: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}
+        HTTPPort: 8080
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+
+  # Everything the visitor sent (WebSocket upgrades need it, and the server
+  # reads Host), plus the two headers CloudFront itself vouches for.
+  OriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-all-viewer-plus-address'
+        HeadersConfig:
+          HeaderBehavior: allViewerAndWhitelistCloudFront
+          Headers:
+            - CloudFront-Viewer-Address
+            - CloudFront-Forwarded-Proto
+        CookiesConfig: { CookieBehavior: all }
+        QueryStringsConfig: { QueryStringBehavior: all }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Ref 'AWS::StackName'
+        HttpVersion: http2
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: server
+            DomainName: !GetAtt Instance.PrivateDnsName
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt VpcOrigin.Id
+              # A room's clone happens inside POST /api/rooms; give it room.
+              OriginReadTimeout: 120
+              OriginKeepaliveTimeout: 60
+        DefaultCacheBehavior:
+          TargetOriginId: server
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          # Managed-CachingDisabled. The server sets its own cache headers and
+          # the SPA shell must never be served stale (CLAUDE.md section 9).
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: !Ref OriginRequestPolicy
+
+  # The server needs its own public address (GitHub OAuth redirect, share
+  # links). It cannot go in user data: the distribution depends on the
+  # instance. The start script reads it from here instead.
+  PublicUrlParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${AWS::StackName}/env/SYNCODE_PUBLIC_URL'
+      Type: String
+      Value: !Sub 'https://${Distribution.DomainName}'
+
+Outputs:
+  PublicUrl:
+    Value: !Sub 'https://${Distribution.DomainName}'
+  InstanceId:
+    Value: !Ref Instance
+  VpcId:
+    Value: !Ref Vpc
+  ServerSecurityGroupId:
+    Value: !Ref ServerSecurityGroup
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  EnvParameterPath:
+    Value: !Sub '/${AWS::StackName}/env'
+  DataVolumeId:
+    Value: !Ref DataVolume

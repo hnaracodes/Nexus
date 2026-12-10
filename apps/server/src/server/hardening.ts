@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { forwardedProto } from './clientIp.js';
 
 /**
  * Response headers for every route, registered once at the top of the app.
@@ -71,8 +72,8 @@ export function securityHeaders(): MiddlewareHandler {
  * so the worst a forged header does is get ignored exactly as it should be.
  */
 function isHttps(c: Context): boolean {
-  const forwarded = c.req.header('X-Forwarded-Proto');
-  if (forwarded !== undefined) return forwarded.split(',')[0]?.trim() === 'https';
+  const forwarded = forwardedProto((name) => c.req.header(name));
+  if (forwarded !== undefined) return forwarded === 'https';
   try {
     return new URL(c.req.url).protocol === 'https:';
   } catch {

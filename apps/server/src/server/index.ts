@@ -106,6 +106,7 @@ import { getGitDiff, getGitStatus } from './gitStatus.js';
 import { detectGithubRepo } from './repoDetect.js';
 import { WorkspacePathError, listTree, readWorkspaceFile } from './workspace.js';
 import { readEnv } from './env.js';
+import { forwardedProto, resolveClientIp } from './clientIp.js';
 
 // {apiKey, repoUrl} never needs more than a few hundred bytes. This is not
 // about legitimate payloads — it stops an anonymous caller from streaming an
@@ -128,15 +129,11 @@ function maxRooms(): number {
   return Number(readEnv('MAX_ROOMS') ?? 200);
 }
 
-/** Fly sets Fly-Client-IP on proxied requests; X-Forwarded-For is the more
- *  general fallback. getConnInfo covers direct/local connections (tests,
- *  dev), where neither header is present. */
+/** The visitor's address as the proxy in front of us reports it; which
+ *  header is believed depends on the proxy (see clientIp.ts). getConnInfo
+ *  covers direct/local connections (tests, dev), where no header is present. */
 function clientIp(c: Context): string {
-  const flyIp = c.req.header('Fly-Client-IP');
-  if (flyIp !== undefined && flyIp !== '') return flyIp;
-  const forwarded = c.req.header('X-Forwarded-For');
-  if (forwarded !== undefined && forwarded !== '') return forwarded.split(',')[0]?.trim() ?? '';
-  return getConnInfo(c).remote.address ?? 'unknown';
+  return resolveClientIp((name) => c.req.header(name), getConnInfo(c).remote.address);
 }
 
 /**
@@ -147,7 +144,7 @@ function clientIp(c: Context): string {
 function publicOrigin(c: Context): string {
   const configured = readEnv('PUBLIC_URL');
   if (configured !== undefined && configured !== '') return configured.replace(/\/+$/, '');
-  const proto = c.req.header('X-Forwarded-Proto') ?? 'http';
+  const proto = forwardedProto((name) => c.req.header(name)) ?? 'http';
   return `${proto}://${c.req.header('Host') ?? 'localhost'}`;
 }
 
@@ -1840,11 +1837,10 @@ export function createServer(
 
 /** Same trust as `clientIp`, for an upgrade request (no Hono context there). */
 function upgradeClientIp(request: IncomingMessage): string {
-  const fly = request.headers['fly-client-ip'];
-  if (typeof fly === 'string' && fly !== '') return fly;
-  const forwarded = request.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded !== '') return forwarded.split(',')[0]?.trim() ?? '';
-  return request.socket.remoteAddress ?? 'unknown';
+  return resolveClientIp((name) => {
+    const value = request.headers[name];
+    return typeof value === 'string' ? value : undefined;
+  }, request.socket.remoteAddress);
 }
 
 const entry = process.argv[1] ?? '';
