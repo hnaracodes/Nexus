@@ -108,7 +108,7 @@ export function lanRoomLinks(addresses: string[], port: number, roomId: string, 
   return addresses.map((address) => roomJoinUrl(`http://${address}:${port}`, roomId, token));
 }
 
-export const DEFAULT_RELAY_URL = 'https://nexus-mvp.fly.dev';
+export const DEFAULT_RELAY_URL = 'https://dltozz9cdhnjh.cloudfront.net';
 
 /**
  * Where "Share on the Web" connects. `SYNCODE_RELAY_URL` (then the legacy

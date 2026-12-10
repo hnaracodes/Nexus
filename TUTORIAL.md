@@ -26,7 +26,7 @@ There are three surfaces today:
 
 | Surface | What it is | State |
 |---|---|---|
-| **Web app** | The room in a browser. Zero install — the link *is* the credential. | Shipped, live at `nexus-mvp.fly.dev` |
+| **Web app** | The room in a browser. Zero install — the link *is* the credential. | Shipped, live at `dltozz9cdhnjh.cloudfront.net` |
 | **Server** | Node + Hono. Owns rooms, the agent, the event log, the approval gate. | Shipped |
 | **Desktop app** | Electron. Starts the server *in-process* and opens a window on it. | Built, runs; not yet packaged/signed |
 

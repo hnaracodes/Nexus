@@ -25,7 +25,7 @@ one file merge, with each other's cursors visible by name.
 | | Web (Fly) | Desktop — join | Desktop — host a folder |
 |---|---|---|---|
 | How you start | open the link | paste a room link into the app | pick a folder in the app |
-| Where the server runs | `nexus-mvp.fly.dev` | wherever the room is hosted | **inside the app**, on your machine |
+| Where the server runs | `dltozz9cdhnjh.cloudfront.net` | wherever the room is hosted | **inside the app**, on your machine |
 | Where the agent runs | Fly's container | with the room | **your machine** |
 | Whose files it edits | a clone in the container | the host's files | **your real folder** |
 | Can others join? | yes — send the link | you *are* the guest | **yes, on your LAN** (opt-in) |

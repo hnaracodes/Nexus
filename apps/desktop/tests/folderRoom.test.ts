@@ -106,7 +106,7 @@ describe('phase 20: links other people can actually open', () => {
 
 describe('phase 20: relayUrlFromEnv', () => {
   it('defaults to the hosted relay', () => {
-    expect(relayUrlFromEnv({})).toBe('https://nexus-mvp.fly.dev');
+    expect(relayUrlFromEnv({})).toBe('https://dltozz9cdhnjh.cloudfront.net');
   });
   it('honours SYNCODE_RELAY_URL, then the legacy NEXUS_RELAY_URL', () => {
     expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'https://relay.example' })).toBe('https://relay.example');
@@ -115,8 +115,8 @@ describe('phase 20: relayUrlFromEnv', () => {
   it('allows plain http only to this machine (local testing), never to the network', () => {
     expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'http://127.0.0.1:8099' })).toBe('http://127.0.0.1:8099');
     expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'http://localhost:8099' })).toBe('http://localhost:8099');
-    expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'http://relay.example' })).toBe('https://nexus-mvp.fly.dev');
-    expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'not a url' })).toBe('https://nexus-mvp.fly.dev');
+    expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'http://relay.example' })).toBe('https://dltozz9cdhnjh.cloudfront.net');
+    expect(relayUrlFromEnv({ SYNCODE_RELAY_URL: 'not a url' })).toBe('https://dltozz9cdhnjh.cloudfront.net');
   });
 });
 

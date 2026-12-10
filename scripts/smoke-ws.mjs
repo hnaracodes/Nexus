@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Verifies that a deployed SynCode can create a room over HTTPS and that a
 // WebSocket upgrade survives the platform proxy. Usage:
-//   node scripts/smoke-ws.mjs https://nexus-mvp.fly.dev
+//   node scripts/smoke-ws.mjs https://dltozz9cdhnjh.cloudfront.net
 import { WebSocket } from 'ws';
 
 const base = process.argv[2];
