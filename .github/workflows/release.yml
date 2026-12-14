@@ -239,7 +239,9 @@ jobs:
           # native binary per arch and npm installs only the runner's. So each
           # arch is packaged on its own, with exactly its own binary present:
           # sharing node_modules would ship the arm64 binary in the x64 app.
-          sdk="$(node -p "require('@anthropic-ai/claude-agent-sdk/package.json').version")"
+          # Read by path: the SDK's "exports" map does not list ./package.json,
+          # so require('…/package.json') throws ERR_PACKAGE_PATH_NOT_EXPORTED.
+          sdk="$(node -p "JSON.parse(require('fs').readFileSync('../../node_modules/@anthropic-ai/claude-agent-sdk/package.json','utf8')).version")"
           npx electron-builder --mac "${mac_targets[@]}" --arm64 --publish never "${signed_args[@]}"
           # Each run writes latest-mac.yml for its own arch only; keep arm64's
           # and merge after the x64 run (scripts/merge-mac-update-feed.mjs).
